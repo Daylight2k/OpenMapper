@@ -115,6 +115,7 @@ export type ActivatorType =
   | 'LongPress'
   | 'DoublePress'
   | 'TriplePress'
+  | 'DoubleHold'
   | 'Toggle'
   | 'Turbo';
 

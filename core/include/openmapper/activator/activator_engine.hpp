@@ -41,7 +41,8 @@ enum class ResolvedActivatorKind : uint8_t {
     Click,
     Hold,
     DoubleClick,
-    TripleClick
+    TripleClick,
+    DoubleHold
 };
 
 struct ButtonGroupConfig {
@@ -49,9 +50,11 @@ struct ButtonGroupConfig {
     bool has_hold = false;
     bool has_double = false;
     bool has_triple = false;
+    bool has_double_hold = false;
     uint32_t hold_time_ms = 500;
     uint32_t double_interval_ms = 250;
     uint32_t triple_interval_ms = 250;
+    uint32_t double_hold_time_ms = 500;
     uint32_t click_pulse_ms = 35;
 };
 
@@ -73,6 +76,7 @@ struct ButtonGroupOutput {
     bool hold_active = false;
     bool double_active = false;
     bool triple_active = false;
+    bool double_hold_active = false;
 };
 
 ButtonGroupOutput evaluateButtonGroup(

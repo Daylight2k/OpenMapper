@@ -325,3 +325,49 @@ TEST(AdvancedButtonMappingTest, ProfileRoundTripAndThresholdValidation) {
     Profile dup_act = makeProfileWithButton(ButtonId::BtnWest, {makeClick("E"), makeClick("F")});
     EXPECT_FALSE(validateProfile(dup_act).valid);
 }
+
+TEST(AdvancedButtonMappingTest, DoubleHoldClickThenHoldWorksWithoutOverlappingClickOrDouble) {
+    EventRecordingSink sink;
+    MappingEngine engine(sink);
+
+    ActivatorConfig dhold{};
+    dhold.trigger_type = ActivatorType::DoubleHold;
+    dhold.double_press_window_ms = 250;
+    dhold.hold_time_ms = 400;
+    dhold.action = Action{ActionType::Key, "H"};
+
+    Profile p = makeProfileWithButton(
+        ButtonId::BtnWest, {makeClick("E", 35), makeHold("F", 500), makeDouble("G", 250), dhold}
+    );
+    auto parsed = fromJson(toJson(p));
+    ASSERT_TRUE(parsed.hasValue());
+    ASSERT_TRUE(engine.applyProfile(parsed.value()).hasValue());
+
+    ControllerState f{};
+    // 1. Tap 1 (0..40ms), then press & HOLD tap 2 (120..600ms) -> ONLY H activates at 520ms, NEVER E/F/G!
+    f.buttons = toMask(ButtonId::BtnWest); f.timestamp_ns = ms(0); engine.processFrame(f);
+    f.buttons = 0; f.timestamp_ns = ms(40); engine.processFrame(f);
+    f.buttons = toMask(ButtonId::BtnWest); f.timestamp_ns = ms(120); engine.processFrame(f);
+    f.timestamp_ns = ms(500); engine.processFrame(f); // 380ms < 400ms
+    EXPECT_TRUE(sink.held_keys.empty());
+
+    f.timestamp_ns = ms(520); engine.processFrame(f); // 400ms exact threshold -> H held!
+    EXPECT_TRUE(sink.held_keys.contains("H"));
+    EXPECT_EQ(sink.countKeyDown("E"), 0);
+    EXPECT_EQ(sink.countKeyDown("F"), 0);
+    EXPECT_EQ(sink.countKeyDown("G"), 0);
+
+    // Release -> H cleanly released
+    f.buttons = 0; f.timestamp_ns = ms(600); engine.processFrame(f);
+    EXPECT_TRUE(sink.held_keys.empty());
+
+    // 2. Quick double tap (tap 2 released at 100ms < 400ms) -> ONLY G (Double Click) fires, NEVER H!
+    sink.events.clear();
+    f.buttons = toMask(ButtonId::BtnWest); f.timestamp_ns = ms(1000); engine.processFrame(f);
+    f.buttons = 0; f.timestamp_ns = ms(1040); engine.processFrame(f);
+    f.buttons = toMask(ButtonId::BtnWest); f.timestamp_ns = ms(1120); engine.processFrame(f);
+    f.buttons = 0; f.timestamp_ns = ms(1200); engine.processFrame(f);
+    EXPECT_EQ(sink.countKeyDown("G"), 1);
+    EXPECT_EQ(sink.countKeyDown("H"), 0);
+    EXPECT_EQ(sink.countKeyDown("E"), 0);
+}

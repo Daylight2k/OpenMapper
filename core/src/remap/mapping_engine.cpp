@@ -35,7 +35,8 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
         return t == profile::ActivatorType::SinglePress ||
                t == profile::ActivatorType::Hold ||
                t == profile::ActivatorType::DoublePress ||
-               t == profile::ActivatorType::TriplePress;
+               t == profile::ActivatorType::TriplePress ||
+               t == profile::ActivatorType::DoubleHold;
     };
 
     for (const auto& layer : raw->layers) {
@@ -89,6 +90,11 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
                         case profile::ActivatorType::TriplePress:
                             bg.config.has_triple = true;
                             bg.config.triple_interval_ms = a.double_press_window_ms;
+                            break;
+                        case profile::ActivatorType::DoubleHold:
+                            bg.config.has_double_hold = true;
+                            bg.config.double_interval_ms = a.double_press_window_ms;
+                            bg.config.double_hold_time_ms = a.hold_time_ms;
                             break;
                         default:
                             break;
@@ -318,6 +324,7 @@ void MappingEngine::processFrame(const ControllerState& state) {
                 case profile::ActivatorType::Hold:        active = gout.hold_active; break;
                 case profile::ActivatorType::DoublePress: active = gout.double_active; break;
                 case profile::ActivatorType::TriplePress: active = gout.triple_active; break;
+                case profile::ActivatorType::DoubleHold:  active = gout.double_hold_active; break;
                 default: break;
             }
         } else {

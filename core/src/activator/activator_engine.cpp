@@ -100,6 +100,10 @@ bool evaluateActivator(
             return st.output_active;
         }
 
+        case profile::ActivatorType::DoubleHold:
+            // Handled via per-button group state machine evaluateButtonGroup().
+            return false;
+
         case profile::ActivatorType::Release: {
             st.output_active = falling;
             return st.output_active;
@@ -143,7 +147,7 @@ ButtonGroupOutput evaluateButtonGroup(
 
     // §2.1 Fast-path: If only Click (SinglePress) is bound on this source button,
     // output directly mirrors physical button press/hold/release with 0ms latency.
-    if (cfg.has_click && !cfg.has_hold && !cfg.has_double && !cfg.has_triple) {
+    if (cfg.has_click && !cfg.has_hold && !cfg.has_double && !cfg.has_triple && !cfg.has_double_hold) {
         st.prev_pressed = pressed;
         out.click_active = pressed;
         return out;
@@ -156,6 +160,7 @@ ButtonGroupOutput evaluateButtonGroup(
     const uint64_t hold_ns = msToNs(cfg.hold_time_ms > 0 ? cfg.hold_time_ms : 500);
     const uint64_t double_ns = msToNs(cfg.double_interval_ms > 0 ? cfg.double_interval_ms : 250);
     const uint64_t triple_ns = msToNs(cfg.triple_interval_ms > 0 ? cfg.triple_interval_ms : 250);
+    const uint64_t double_hold_ns = msToNs(cfg.double_hold_time_ms > 0 ? cfg.double_hold_time_ms : 500);
     const uint64_t pulse_ns = msToNs(cfg.click_pulse_ms >= 10 ? cfg.click_pulse_ms : 10);
 
     auto startPulse = [&](ResolvedActivatorKind kind) noexcept {
@@ -183,10 +188,18 @@ ButtonGroupOutput evaluateButtonGroup(
         }
 
         case GroupPhase::Pressed: {
-            // Check Hold threshold on first press (or when only Hold is configured)
+            // Check Hold threshold on first press
             if (pressed && cfg.has_hold && st.tap_count == 1 && (now_ns - st.press_start_ns) >= hold_ns) {
                 st.phase = GroupPhase::HoldActive;
                 st.held_kind = ResolvedActivatorKind::Hold;
+                st.tap_count = 0;
+                break;
+            }
+
+            // Check Double Hold (Click + Hold) threshold on second press
+            if (pressed && cfg.has_double_hold && st.tap_count == 2 && (now_ns - st.press_start_ns) >= double_hold_ns) {
+                st.phase = GroupPhase::HoldActive;
+                st.held_kind = ResolvedActivatorKind::DoubleHold;
                 st.tap_count = 0;
                 break;
             }
@@ -199,7 +212,7 @@ ButtonGroupOutput evaluateButtonGroup(
                 st.tap_count = 0;
                 break;
             }
-            if (pressed && cfg.has_double && !cfg.has_triple && st.tap_count == 2) {
+            if (pressed && cfg.has_double && !cfg.has_triple && !cfg.has_double_hold && st.tap_count == 2) {
                 st.phase = GroupPhase::ResolvedPressed;
                 st.held_kind = ResolvedActivatorKind::DoubleClick;
                 startPulse(ResolvedActivatorKind::DoubleClick);
@@ -209,11 +222,11 @@ ButtonGroupOutput evaluateButtonGroup(
 
             if (falling || !pressed) {
                 const bool needs_more_taps =
-                    (st.tap_count == 1 && (cfg.has_double || cfg.has_triple)) ||
+                    (st.tap_count == 1 && (cfg.has_double || cfg.has_triple || cfg.has_double_hold)) ||
                     (st.tap_count == 2 && cfg.has_triple);
 
                 if (!needs_more_taps) {
-                    // E.g. Click + Hold released before hold_time_ms -> fire Click immediately!
+                    // Released before hold/double-hold threshold -> fire Click or DoubleClick cleanly
                     if (st.tap_count == 1 && cfg.has_click) {
                         startPulse(ResolvedActivatorKind::Click);
                     } else if (st.tap_count == 2 && cfg.has_double) {
@@ -238,13 +251,13 @@ ButtonGroupOutput evaluateButtonGroup(
                     st.tap_count++;
                     st.press_start_ns = now_ns;
                     st.phase = GroupPhase::Pressed;
-                    // Check immediate resolution on rising edge of final tap
+                    // Check immediate resolution on rising edge of final tap (unless DoubleHold must wait on tap 2)
                     if (cfg.has_triple && st.tap_count >= 3) {
                         st.phase = GroupPhase::ResolvedPressed;
                         st.held_kind = ResolvedActivatorKind::TripleClick;
                         startPulse(ResolvedActivatorKind::TripleClick);
                         st.tap_count = 0;
-                    } else if (cfg.has_double && !cfg.has_triple && st.tap_count == 2) {
+                    } else if (cfg.has_double && !cfg.has_triple && !cfg.has_double_hold && st.tap_count == 2) {
                         st.phase = GroupPhase::ResolvedPressed;
                         st.held_kind = ResolvedActivatorKind::DoubleClick;
                         startPulse(ResolvedActivatorKind::DoubleClick);
@@ -296,6 +309,7 @@ ButtonGroupOutput evaluateButtonGroup(
             case ResolvedActivatorKind::Hold:        out.hold_active = true; break;
             case ResolvedActivatorKind::DoubleClick: out.double_active = true; break;
             case ResolvedActivatorKind::TripleClick: out.triple_active = true; break;
+            case ResolvedActivatorKind::DoubleHold:  out.double_hold_active = true; break;
             case ResolvedActivatorKind::None:        break;
         }
     };

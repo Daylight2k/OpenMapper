@@ -37,6 +37,7 @@ enum class ActivatorType : uint8_t {
     LongPress,
     DoublePress,
     TriplePress,
+    DoubleHold,
     Release,
     Toggle,
     Turbo

@@ -14,7 +14,7 @@ const KEY_OPTIONS = [
 ];
 
 const MOUSE_BUTTONS: MouseButtonId[] = ['Left', 'Right', 'Middle', 'X1', 'X2'];
-const ADVANCED_ACTIVATORS: ActivatorType[] = ['SinglePress', 'Hold', 'DoublePress', 'TriplePress'];
+const ADVANCED_ACTIVATORS: ActivatorType[] = ['SinglePress', 'Hold', 'DoublePress', 'DoubleHold', 'TriplePress'];
 
 function browserKeyToOpenMapperKey(e: React.KeyboardEvent): string | null {
   if (e.code === 'Space') return 'Space';
@@ -113,6 +113,7 @@ export const MappingStudioPage: React.FC = () => {
       case 'SinglePress': return t('mapping.actClick');
       case 'Hold': return t('mapping.actHold');
       case 'DoublePress': return t('mapping.actDouble');
+      case 'DoubleHold': return t('mapping.actDoubleHold');
       case 'TriplePress': return t('mapping.actTriple');
       default: return type;
     }
@@ -546,9 +547,11 @@ export const MappingStudioPage: React.FC = () => {
                               <span className="font-mono text-slate-500">
                                 {act.trigger_type === 'Hold'
                                   ? `· ${act.hold_time_ms}ms`
-                                  : act.trigger_type === 'DoublePress' || act.trigger_type === 'TriplePress'
-                                    ? `· ${act.double_press_window_ms}ms`
-                                    : `· ${act.click_pulse_ms ?? 35}ms`}
+                                  : act.trigger_type === 'DoubleHold'
+                                    ? `· ${act.double_press_window_ms}ms / ${act.hold_time_ms}ms`
+                                    : act.trigger_type === 'DoublePress' || act.trigger_type === 'TriplePress'
+                                      ? `· ${act.double_press_window_ms}ms`
+                                      : `· ${act.click_pulse_ms ?? 35}ms`}
                               </span>
                             </span>
                             {isAdvOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
@@ -556,7 +559,7 @@ export const MappingStudioPage: React.FC = () => {
 
                           {isAdvOpen && (
                             <div className="mt-2 space-y-2 rounded-lg bg-[#0b0f18] p-2 text-[10px] text-slate-300">
-                              {act.trigger_type === 'Hold' && (
+                              {(act.trigger_type === 'Hold' || act.trigger_type === 'DoubleHold') && (
                                 <label className="flex items-center justify-between gap-2">
                                   <span>{t('mapping.holdThreshold')}</span>
                                   <input
@@ -575,7 +578,9 @@ export const MappingStudioPage: React.FC = () => {
                                 </label>
                               )}
 
-                              {(act.trigger_type === 'DoublePress' || act.trigger_type === 'TriplePress') && (
+                              {(act.trigger_type === 'DoublePress' ||
+                                act.trigger_type === 'DoubleHold' ||
+                                act.trigger_type === 'TriplePress') && (
                                 <label className="flex items-center justify-between gap-2">
                                   <span>{t('mapping.tapInterval')}</span>
                                   <input
@@ -819,6 +824,7 @@ export const MappingStudioPage: React.FC = () => {
                         if (a.trigger_type === 'SinglePress') return actName;
                         if (a.trigger_type === 'Hold') return `Hold:${actName}`;
                         if (a.trigger_type === 'DoublePress') return `2x:${actName}`;
+                        if (a.trigger_type === 'DoubleHold') return `2xHold:${actName}`;
                         if (a.trigger_type === 'TriplePress') return `3x:${actName}`;
                         return `${a.trigger_type}:${actName}`;
                       })

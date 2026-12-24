@@ -77,7 +77,37 @@ const VALID_KEYS = new Set<string>([
 ]);
 
 const VALID_MOUSE = new Set<MouseButtonId>(['Left', 'Right', 'Middle', 'X1', 'X2']);
-const VALID_ACTIVATORS = new Set<ActivatorType>(['SinglePress', 'Hold', 'LongPress', 'DoublePress', 'Toggle', 'Turbo']);
+const VALID_ACTIVATORS = new Set<ActivatorType>([
+  'SinglePress',
+  'Hold',
+  'LongPress',
+  'DoublePress',
+  'DoubleHold',
+  'TriplePress',
+  'Toggle',
+  'Turbo',
+]);
+
+function normalizeAiActivator(raw: unknown): ActivatorType {
+  if (typeof raw !== 'string') return 'SinglePress';
+  const trimmed = raw.trim();
+  if (VALID_ACTIVATORS.has(trimmed as ActivatorType)) return trimmed as ActivatorType;
+  const aliases: Record<string, ActivatorType> = {
+    click: 'SinglePress',
+    singleclick: 'SinglePress',
+    single: 'SinglePress',
+    hold: 'Hold',
+    doubleclick: 'DoublePress',
+    double: 'DoublePress',
+    doubleclickhold: 'DoubleHold',
+    doublehold: 'DoubleHold',
+    clickhold: 'DoubleHold',
+    tripleclick: 'TriplePress',
+    triple: 'TriplePress',
+  };
+  const compact = trimmed.toLowerCase().replace(/[\s_-]+/g, '');
+  return aliases[compact] ?? 'SinglePress';
+}
 
 function slugifyId(name: string): string {
   const s = name
@@ -111,12 +141,16 @@ interface RawAiMappingItem {
   key?: string;
   mouse_button?: string;
   activator?: string;
+  hold_time_ms?: number;
+  double_press_window_ms?: number;
+  click_pulse_ms?: number;
 }
 
 interface RawAiResponse {
   genre?: string;
   summary?: string;
   tips?: string[];
+  left_stick_mode?: string;
   right_stick_mode?: string;
   right_stick_curve?: string;
   right_stick_mouse_speed?: number;
@@ -135,54 +169,72 @@ function buildValidatedProfile(
   base.controller_family = family;
   base.game_executables = executable ? [executable] : [];
 
-  const sanitizedMappings: ButtonMapping[] = [];
-  const seenButtons = new Set<ButtonId>();
+  const byButton = new Map<ButtonId, ButtonMapping>();
 
   for (const item of raw.mappings ?? []) {
     const input = item.input as ButtonId;
-    if (!VALID_BUTTONS.has(input) || seenButtons.has(input)) continue;
+    if (!VALID_BUTTONS.has(input)) continue;
 
-    const activator: ActivatorType = VALID_ACTIVATORS.has(item.activator as ActivatorType)
-      ? (item.activator as ActivatorType)
-      : 'SinglePress';
+    const activator = normalizeAiActivator(item.activator);
+    const holdMs =
+      typeof item.hold_time_ms === 'number' && item.hold_time_ms >= 50 && item.hold_time_ms <= 5000
+        ? Math.round(item.hold_time_ms)
+        : 500;
+    const windowMs =
+      typeof item.double_press_window_ms === 'number' &&
+      item.double_press_window_ms >= 50 &&
+      item.double_press_window_ms <= 2000
+        ? Math.round(item.double_press_window_ms)
+        : 250;
+    const pulseMs =
+      typeof item.click_pulse_ms === 'number' && item.click_pulse_ms >= 10 && item.click_pulse_ms <= 500
+        ? Math.round(item.click_pulse_ms)
+        : 35;
 
+    let action: ButtonMapping['activators'][number]['action'] | null = null;
     if (item.output_type === 'MouseButton' && VALID_MOUSE.has(item.mouse_button as MouseButtonId)) {
-      seenButtons.add(input);
-      sanitizedMappings.push({
-        input,
-        activators: [
-          {
-            trigger_type: activator,
-            hold_time_ms: 300,
-            double_press_window_ms: 300,
-            turbo_interval_ms: 80,
-            action: { type: 'MouseButton', button: item.mouse_button as MouseButtonId },
-          },
-        ],
-      });
+      action = { type: 'MouseButton', button: item.mouse_button as MouseButtonId };
     } else if (item.output_type === 'Key') {
       const code = sanitizeKeyCode(item.key);
-      if (code) {
-        seenButtons.add(input);
-        sanitizedMappings.push({
-          input,
-          activators: [
-            {
-              trigger_type: activator,
-              hold_time_ms: 300,
-              double_press_window_ms: 300,
-              turbo_interval_ms: 80,
-              action: { type: 'Key', code },
-            },
-          ],
-        });
-      }
+      if (code) action = { type: 'Key', code };
     }
+    if (!action) continue;
+
+    let existing = byButton.get(input);
+    if (!existing) {
+      existing = { input, activators: [] };
+      byButton.set(input, existing);
+    }
+    // Prevent duplicate activator types on the same button while allowing multiple distinct activators!
+    if (existing.activators.some((a) => a.trigger_type === activator)) continue;
+
+    existing.activators.push({
+      trigger_type: activator,
+      hold_time_ms: holdMs,
+      double_press_window_ms: windowMs,
+      turbo_interval_ms: 80,
+      click_pulse_ms: pulseMs,
+      action,
+    });
   }
 
-  base.layers[0].mappings = sanitizedMappings;
+  base.layers[0].mappings = Array.from(byButton.values());
 
-  const rsMode: StickOutputMode = raw.right_stick_mode === 'None' ? 'None' : 'Mouse';
+  if (raw.left_stick_mode === 'Keyboard') {
+    base.layers[0].sticks.LEFT_STICK.output_mode = 'Keyboard';
+    base.layers[0].sticks.LEFT_STICK.key_up = 'W';
+    base.layers[0].sticks.LEFT_STICK.key_down = 'S';
+    base.layers[0].sticks.LEFT_STICK.key_left = 'A';
+    base.layers[0].sticks.LEFT_STICK.key_right = 'D';
+    base.layers[0].sticks.LEFT_STICK.key_threshold = 0.35;
+  } else if (raw.left_stick_mode === 'VirtualStick') {
+    base.layers[0].sticks.LEFT_STICK.output_mode = 'VirtualStick';
+  }
+
+  const rsMode: StickOutputMode =
+    raw.right_stick_mode === 'None' || raw.right_stick_mode === 'VirtualStick' || raw.right_stick_mode === 'Keyboard'
+      ? raw.right_stick_mode
+      : 'Mouse';
   const rsCurve: ResponseCurveType =
     raw.right_stick_curve === 'Aggressive' || raw.right_stick_curve === 'Smooth'
       ? raw.right_stick_curve
@@ -211,22 +263,36 @@ Return ONLY valid JSON (no markdown explanation outside JSON) matching this exac
   "genre": "FPS | Action RPG | MOBA | Sandbox | Racing | Strategy",
   "summary": "Short Vietnamese explanation of why this layout fits ${gameTitle}",
   "tips": ["short tip 1 for ${gameTitle}", "short tip 2"],
+  "left_stick_mode": "Keyboard",
   "right_stick_mode": "Mouse",
   "right_stick_curve": "Linear | Smooth | Aggressive",
   "right_stick_mouse_speed": 12,
   "mappings": [
     { "input": "BTN_RT", "output_type": "MouseButton", "mouse_button": "Left", "activator": "SinglePress" },
-    { "input": "BTN_SOUTH", "output_type": "Key", "key": "Space", "activator": "SinglePress" }
+    { "input": "BTN_SOUTH", "output_type": "Key", "key": "Space", "activator": "SinglePress" },
+    { "input": "BTN_WEST", "output_type": "Key", "key": "R", "activator": "SinglePress" },
+    { "input": "BTN_WEST", "output_type": "Key", "key": "F", "activator": "Hold", "hold_time_ms": 500 },
+    { "input": "BTN_WEST", "output_type": "Key", "key": "G", "activator": "DoublePress", "double_press_window_ms": 250 },
+    { "input": "BTN_WEST", "output_type": "Key", "key": "H", "activator": "DoubleHold", "double_press_window_ms": 250, "hold_time_ms": 500 }
   ]
 }
 
-Allowed "input" values ONLY:
-BTN_SOUTH, BTN_EAST, BTN_WEST, BTN_NORTH, BTN_LB, BTN_RB, BTN_LT, BTN_RT, BTN_SELECT, BTN_START, BTN_L3, BTN_R3, DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT.
-Allowed "output_type": "Key" or "MouseButton".
-Allowed "key": A-Z, 0-9, Space, Enter, Escape, Tab, LShift, LCtrl, LAlt, Up, Down, Left, Right, F1-F12.
-Allowed "mouse_button": Left, Right, Middle, X1, X2.
-Allowed "activator": SinglePress, Hold, LongPress, DoublePress, Toggle, Turbo.
-Map 10-16 essential actions for "${gameTitle}" without duplicate inputs.`;
+IMPORTANT — OpenMapper Advanced Button Mapping & Sticks:
+- You CAN map MULTIPLE distinct activators on the SAME "input" button when a game has more PC actions than controller buttons!
+  - "SinglePress" (Click): 1 tap
+  - "Hold" (Hold): press & hold (optional "hold_time_ms", default 500)
+  - "DoublePress" (Double Click): 2 quick taps (optional "double_press_window_ms", default 250)
+  - "DoubleHold" (Double Click Hold): tap once, then press & hold on 2nd tap (optional "double_press_window_ms" + "hold_time_ms")
+  - "TriplePress" (Triple Click): 3 quick taps (optional "double_press_window_ms", default 250)
+- Do NOT repeat the same (input, activator) pair twice.
+- Set "left_stick_mode": "Keyboard" if the PC game uses WASD movement, or "None" if not needed.
+- Allowed "input" values ONLY:
+  BTN_SOUTH, BTN_EAST, BTN_WEST, BTN_NORTH, BTN_LB, BTN_RB, BTN_LT, BTN_RT, BTN_SELECT, BTN_START, BTN_L3, BTN_R3, DPAD_UP, DPAD_DOWN, DPAD_LEFT, DPAD_RIGHT.
+- Allowed "output_type": "Key" or "MouseButton".
+- Allowed "key": A-Z, 0-9, Space, Enter, Escape, Tab, LShift, LCtrl, LAlt, Up, Down, Left, Right, F1-F12.
+- Allowed "mouse_button": Left, Right, Middle, X1, X2.
+- Allowed "activator": SinglePress, Hold, DoublePress, DoubleHold, TriplePress, Toggle, Turbo.
+Map 12-20 essential actions for "${gameTitle}", using multi-activator bindings (Click + Hold / DoublePress / DoubleHold) naturally where helpful.`;
 }
 
 function extractJsonObject(text: string): RawAiResponse {

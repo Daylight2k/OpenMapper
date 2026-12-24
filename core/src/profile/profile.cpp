@@ -46,6 +46,7 @@ std::string toString(ActivatorType t) {
         case ActivatorType::LongPress: return "LongPress";
         case ActivatorType::DoublePress: return "DoublePress";
         case ActivatorType::TriplePress: return "TriplePress";
+        case ActivatorType::DoubleHold: return "DoubleHold";
         case ActivatorType::Release: return "Release";
         case ActivatorType::Toggle: return "Toggle";
         case ActivatorType::Turbo: return "Turbo";
@@ -59,6 +60,7 @@ std::optional<ActivatorType> activatorTypeFromString(std::string_view s) {
     if (s == "LongPress") return ActivatorType::LongPress;
     if (s == "DoublePress") return ActivatorType::DoublePress;
     if (s == "TriplePress") return ActivatorType::TriplePress;
+    if (s == "DoubleHold") return ActivatorType::DoubleHold;
     if (s == "Release") return ActivatorType::Release;
     if (s == "Toggle") return ActivatorType::Toggle;
     if (s == "Turbo") return ActivatorType::Turbo;
@@ -700,11 +702,13 @@ ValidationReport validateProfile(const Profile& p) {
                 if (!seen_activators.insert(a.trigger_type).second) {
                     addError("Duplicate activator type on " + std::string(openmapper::toString(m.input)) + " in layer " + l.id);
                 }
-                if ((a.trigger_type == ActivatorType::Hold || a.trigger_type == ActivatorType::LongPress) &&
+                if ((a.trigger_type == ActivatorType::Hold || a.trigger_type == ActivatorType::LongPress ||
+                     a.trigger_type == ActivatorType::DoubleHold) &&
                     (a.hold_time_ms < 50 || a.hold_time_ms > 5000)) {
                     addError("Hold threshold must be between 50ms and 5000ms.");
                 }
-                if ((a.trigger_type == ActivatorType::DoublePress || a.trigger_type == ActivatorType::TriplePress) &&
+                if ((a.trigger_type == ActivatorType::DoublePress || a.trigger_type == ActivatorType::TriplePress ||
+                     a.trigger_type == ActivatorType::DoubleHold) &&
                     (a.double_press_window_ms < 50 || a.double_press_window_ms > 2000)) {
                     addError("Double/Triple click interval must be between 50ms and 2000ms.");
                 }
