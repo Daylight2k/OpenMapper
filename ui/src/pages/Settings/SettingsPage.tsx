@@ -145,6 +145,16 @@ export const SettingsPage: React.FC = () => {
         </div>
 
         <div className="border-t border-slate-800 pt-4">
+          <div className="text-sm font-semibold text-white">User Data Folder (Preserved Across Updates)</div>
+          <div className="mt-1 font-mono text-xs text-emerald-300">
+            {engineStatus?.data_dir || '%APPDATA%\\OpenMapper (C:\\Users\\<User>\\AppData\\Roaming\\OpenMapper)'}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">
+            Profiles and Game Library data are stored in your Windows User profile folder so upgrading or reinstalling OpenMapper never deletes your mappings.
+          </div>
+        </div>
+
+        <div className="border-t border-slate-800 pt-4">
           <div className="text-sm font-semibold text-white">IPC Endpoint</div>
           <div className="mt-1 font-mono text-xs text-cyan-300">
             \\.\pipe\openmapper_ipc_v1 &amp; \\.\pipe\openmapper_events_v1 (Protocol v1)

@@ -4,6 +4,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
+#include <ShlObj.h>
 
 #include <spdlog/spdlog.h>
 
@@ -28,6 +29,14 @@ BOOL WINAPI consoleCtrlHandler(DWORD ctrl_type) {
 }
 
 std::filesystem::path defaultProfileDir() {
+    // Use Win32 Known Folder (C:\Users\<User>\AppData\Roaming\OpenMapper\profiles)
+    // so Unicode usernames work reliably and data persists across app updates.
+    PWSTR roaming = nullptr;
+    if (SUCCEEDED(SHGetKnownFolderPath(FOLDERID_RoamingAppData, 0, nullptr, &roaming)) && roaming) {
+        std::filesystem::path base(roaming);
+        CoTaskMemFree(roaming);
+        return base / "OpenMapper" / "profiles";
+    }
     if (const char* appdata = std::getenv("APPDATA")) {
         return std::filesystem::path(appdata) / "OpenMapper" / "profiles";
     }

@@ -52,8 +52,10 @@ jobs:
           cache: npm
           cache-dependency-path: ui/package-lock.json
 
-      - name: Install UI dependencies
-        run: npm --prefix ui ci
+      - name: Install & Build React UI
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
 
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@stable

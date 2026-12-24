@@ -5,6 +5,8 @@ add_executable(openmapper-core
 target_link_libraries(openmapper-core
     PRIVATE
         openmapper_core
+        ole32
+        shell32
 )
 
 if(MSVC)

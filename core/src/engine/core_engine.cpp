@@ -76,7 +76,7 @@ nlohmann::json controllerStateToJson(const std::string& device_id, const Control
     return j;
 }
 
-nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& active_game_title) {
+nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& active_game_title, const std::string& data_dir) {
     return {
         {"running", st.running},
         {"remapping_enabled", st.remapping_enabled},
@@ -85,6 +85,7 @@ nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& act
         {"active_profile_name", st.active_profile_name},
         {"active_layer_id", st.active_layer_id},
         {"active_game_title", active_game_title},
+        {"data_dir", data_dir},
         {"virtual_backend_name", st.virtual_backend_name},
         {"virtual_backend_available", st.virtual_backend_available},
         {"virtual_backend_status", st.virtual_backend_status},
@@ -204,7 +205,7 @@ void CoreEngine::onForegroundWindowChanged(const game_monitor::ForegroundWindowI
                         {"profile_id", loaded.value().id},
                         {"profile_name", loaded.value().name}
                     });
-                    ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), matched->title));
+                    ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), matched->title, profile_store_.directory().parent_path().string()));
                 }
             }
         }
@@ -226,7 +227,7 @@ void CoreEngine::onForegroundWindowChanged(const game_monitor::ForegroundWindowI
                         {"profile_id", def.value().id},
                         {"profile_name", def.value().name}
                     });
-                    ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), ""));
+                    ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), "", profile_store_.directory().parent_path().string()));
                 }
             }
         }
@@ -308,8 +309,10 @@ nlohmann::json CoreEngine::handleIpcCommand(const std::string& command, const nl
         return active_game_title_;
     };
 
+    const std::string data_dir = profile_store_.directory().parent_path().string();
+
     if (command == "get_engine_status") {
-        return engineStatusToJson(getStatus(), currentGameTitle());
+        return engineStatusToJson(getStatus(), currentGameTitle(), data_dir);
     }
     if (command == "get_connected_devices") {
         device_manager_.refreshDevices();
@@ -385,7 +388,7 @@ nlohmann::json CoreEngine::handleIpcCommand(const std::string& command, const nl
         }
         profile_store_.saveProfile(parsed.value());
         mapping_engine_.setRemappingEnabled(true);
-        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle()));
+        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle(), data_dir));
         return {
             {"applied", true},
             {"profile_id", parsed.value().id},
@@ -454,12 +457,12 @@ nlohmann::json CoreEngine::handleIpcCommand(const std::string& command, const nl
     if (command == "set_remapping_enabled") {
         const bool enabled = payload.value("enabled", true);
         mapping_engine_.setRemappingEnabled(enabled);
-        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle()));
+        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle(), data_dir));
         return {{"remapping_enabled", enabled}};
     }
     if (command == "emergency_stop") {
         mapping_engine_.emergencyStop();
-        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle()));
+        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle(), data_dir));
         return {
             {"stopped", true},
             {"released_owned_outputs", true},

@@ -87,6 +87,7 @@ export interface EngineStatus {
   active_profile_name: string;
   active_layer_id: string;
   active_game_title?: string;
+  data_dir?: string;
   virtual_backend_name: string;
   virtual_backend_available: boolean;
   virtual_backend_status: string;

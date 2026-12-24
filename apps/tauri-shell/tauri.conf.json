@@ -4,9 +4,9 @@
   "version": "1.0.0",
   "identifier": "com.openmapper.desktop",
   "build": {
-    "beforeDevCommand": "npm --prefix ../../ui run dev",
+    "beforeDevCommand": "",
     "devUrl": "http://localhost:5179",
-    "beforeBuildCommand": "npm --prefix ../../ui run build",
+    "beforeBuildCommand": "",
     "frontendDist": "../../ui/dist"
   },
   "app": {
