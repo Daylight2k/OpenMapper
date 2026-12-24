@@ -30,6 +30,7 @@ apps/tauri-shell/gen/
 
 # Local spec / notes
 OPENMAPPER_2.0_MASTER_SPEC.md
+OPENMAPPER_DEVELOPMENT_ROADMAP.md
 
 # OS / Editor / Runtime logs
 *.log

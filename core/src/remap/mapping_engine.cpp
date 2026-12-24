@@ -1,23 +1,20 @@
 #include "openmapper/remap/mapping_engine.hpp"
 #include "openmapper/analog/stick_processor.hpp"
+#include "openmapper/output/keyboard_mouse_output.hpp"
 
+#include <algorithm>
+#include <array>
 #include <cmath>
-#include <unordered_set>
 
 namespace openmapper::remap {
 
-namespace {
-
-uint64_t makeActivatorKey(size_t layer_idx, size_t mapping_idx, size_t activator_idx) noexcept {
-    return (static_cast<uint64_t>(layer_idx) << 32) |
-           (static_cast<uint64_t>(mapping_idx) << 16) |
-           static_cast<uint64_t>(activator_idx);
-}
-
-} // namespace
-
-MappingEngine::MappingEngine(output::IOutputSink& output_sink)
-    : output_(output_sink), macro_runner_(output_sink) {
+MappingEngine::MappingEngine(
+    output::IOutputSink& output_sink,
+    virtual_device::VirtualDeviceManager* virtual_manager
+)
+    : output_(output_sink),
+      virtual_manager_(virtual_manager),
+      macro_runner_(output_sink) {
     macro_runner_.start();
 }
 
@@ -27,11 +24,56 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
         return Result<profile::ValidationReport>::err("PROFILE_INVALID", report.errors.front());
     }
 
-    auto snapshot = std::make_shared<const profile::Profile>(std::move(new_profile));
+    auto raw = std::make_shared<const profile::Profile>(std::move(new_profile));
+    auto compiled = std::make_shared<CompiledSnapshot>();
+    compiled->raw_profile = raw;
+    compiled->layers.reserve(raw->layers.size());
+
+    size_t state_cursor = 0;
+    for (const auto& layer : raw->layers) {
+        CompiledLayer cl{};
+        cl.id = layer.id;
+        auto compileStickKeys = [](const profile::StickMapping& sm) {
+            CompiledStickKeys vks{};
+            if (auto vk = output::keyNameToVirtualKey(sm.key_up)) vks.up_vk = *vk;
+            if (auto vk = output::keyNameToVirtualKey(sm.key_down)) vks.down_vk = *vk;
+            if (auto vk = output::keyNameToVirtualKey(sm.key_left)) vks.left_vk = *vk;
+            if (auto vk = output::keyNameToVirtualKey(sm.key_right)) vks.right_vk = *vk;
+            return vks;
+        };
+        cl.left_stick = layer.left_stick;
+        cl.left_stick_vks = compileStickKeys(layer.left_stick);
+        cl.right_stick = layer.right_stick;
+        cl.right_stick_vks = compileStickKeys(layer.right_stick);
+        cl.left_trigger = layer.left_trigger;
+        cl.right_trigger = layer.right_trigger;
+
+        for (const auto& m : layer.mappings) {
+            for (const auto& a : m.activators) {
+                CompiledActivator ca{};
+                ca.input = m.input;
+                ca.config = a;
+                ca.state_index = state_cursor++;
+                if (a.action.type == profile::ActionType::Key) {
+                    if (auto vk = output::keyNameToVirtualKey(a.action.key_code)) {
+                        ca.resolved_vk = *vk;
+                    }
+                }
+                cl.activators.push_back(std::move(ca));
+            }
+        }
+        // Pre-sort activators by priority descending (higher priority evaluates first in hot loop)
+        std::stable_sort(cl.activators.begin(), cl.activators.end(),
+            [](const CompiledActivator& lhs, const CompiledActivator& rhs) {
+                return lhs.config.priority > rhs.config.priority;
+            });
+        compiled->layers.push_back(std::move(cl));
+    }
+    compiled->total_activator_states = state_cursor;
 
     {
         std::scoped_lock lock(profile_mutex_);
-        active_profile_ = snapshot;
+        active_snapshot_ = compiled;
     }
 
     // Release any outputs owned by the previous profile so nothing stays stuck (Spec §9.4 & §13.1).
@@ -39,9 +81,18 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
         std::scoped_lock lock(runtime_mutex_);
         macro_runner_.cancelAll();
         output_.releaseAllOwned();
-        activator_states_.clear();
-        layer_manager_.reset(snapshot->default_layer_id);
-        last_applied_profile_id_ = snapshot->id;
+        if (virtual_manager_) virtual_manager_->resetToNeutral();
+        activator_states_.assign(compiled->total_activator_states, activator::ActivatorRuntimeState{});
+        layer_manager_.reset(raw->default_layer_id);
+        last_seen_snapshot_ = compiled.get();
+        mouse_frac_x_ = 0.0f;
+        mouse_frac_y_ = 0.0f;
+        if (haptic_active_ && on_haptic_) {
+            on_haptic_(0.0f, 0.0f);
+        }
+        haptic_active_ = false;
+        last_haptic_left_ = 0.0f;
+        last_haptic_right_ = 0.0f;
     }
 
     return Result<profile::ValidationReport>::ok(std::move(report));
@@ -49,7 +100,7 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
 
 std::shared_ptr<const profile::Profile> MappingEngine::activeProfile() const noexcept {
     std::scoped_lock lock(profile_mutex_);
-    return active_profile_;
+    return active_snapshot_ ? active_snapshot_->raw_profile : nullptr;
 }
 
 std::string MappingEngine::activeLayerId() const {
@@ -61,8 +112,26 @@ void MappingEngine::setRemappingEnabled(bool enabled) {
     remapping_enabled_.store(enabled, std::memory_order_release);
     if (!enabled) {
         std::scoped_lock lock(runtime_mutex_);
+        macro_runner_.cancelAll();
         output_.releaseAllOwned();
+        if (virtual_manager_) virtual_manager_->resetToNeutral();
+        if (haptic_active_ && on_haptic_) {
+            on_haptic_(0.0f, 0.0f);
+        }
+        haptic_active_ = false;
+        last_haptic_left_ = 0.0f;
+        last_haptic_right_ = 0.0f;
     }
+}
+
+void MappingEngine::setProfileSwitchCallback(std::function<void(const std::string& profile_id)> cb) {
+    std::scoped_lock lock(runtime_mutex_);
+    on_profile_switch_ = std::move(cb);
+}
+
+void MappingEngine::setHapticCallback(std::function<void(float left_motor, float right_motor)> cb) {
+    std::scoped_lock lock(runtime_mutex_);
+    on_haptic_ = std::move(cb);
 }
 
 void MappingEngine::onDeviceDisconnected() {
@@ -79,7 +148,16 @@ void MappingEngine::emergencyStop() {
 void MappingEngine::resetRuntimeStateLocked() {
     macro_runner_.cancelAll();
     output_.releaseAllOwned();
-    activator_states_.clear();
+    if (virtual_manager_) virtual_manager_->resetToNeutral();
+    std::fill(activator_states_.begin(), activator_states_.end(), activator::ActivatorRuntimeState{});
+    mouse_frac_x_ = 0.0f;
+    mouse_frac_y_ = 0.0f;
+    if (haptic_active_ && on_haptic_) {
+        on_haptic_(0.0f, 0.0f);
+    }
+    haptic_active_ = false;
+    last_haptic_left_ = 0.0f;
+    last_haptic_right_ = 0.0f;
     auto prof = activeProfile();
     if (prof) {
         layer_manager_.reset(prof->default_layer_id);
@@ -91,24 +169,33 @@ void MappingEngine::processFrame(const ControllerState& state) {
         return;
     }
 
-    const auto prof = activeProfile();
-    if (!prof || prof->layers.empty()) {
+    std::shared_ptr<const CompiledSnapshot> snap;
+    {
+        std::scoped_lock lock(profile_mutex_);
+        snap = active_snapshot_;
+    }
+    if (!snap || snap->layers.empty()) {
         return;
     }
 
     std::scoped_lock lock(runtime_mutex_);
+    if (last_seen_snapshot_ != snap.get()) {
+        activator_states_.assign(snap->total_activator_states, activator::ActivatorRuntimeState{});
+        layer_manager_.reset(snap->raw_profile->default_layer_id);
+        last_seen_snapshot_ = snap.get();
+    }
 
-    // Resolve active layer
+    // Resolve active layer (zero allocations)
     size_t active_layer_idx = 0;
     const std::string& target_layer_id = layer_manager_.activeLayerId();
-    for (size_t i = 0; i < prof->layers.size(); ++i) {
-        if (prof->layers[i].id == target_layer_id) {
+    for (size_t i = 0; i < snap->layers.size(); ++i) {
+        if (snap->layers[i].id == target_layer_id) {
             active_layer_idx = i;
             break;
         }
     }
 
-    const auto& layer = prof->layers[active_layer_idx];
+    const auto& layer = snap->layers[active_layer_idx];
 
     // Process trigger digital thresholds into effective button mask
     ButtonMask effective_buttons = state.buttons;
@@ -119,82 +206,238 @@ void MappingEngine::processFrame(const ControllerState& state) {
     if (analog::isTriggerPressed(rt, layer.right_trigger)) effective_buttons |= toMask(ButtonId::BtnRt);
     else effective_buttons &= ~toMask(ButtonId::BtnRt);
 
-    // Aggregate desired outputs for this frame so two mappings to the same key don't fight
-    std::unordered_set<std::string> desired_keys;
-    std::unordered_set<uint8_t> desired_mouse_buttons;
-    std::unordered_set<std::string> all_bound_keys;
-    std::unordered_set<uint8_t> all_bound_mouse_buttons;
+    // Fixed stack-allocated aggregation tables -> ZERO heap allocations in hot loop!
+    std::array<const std::string*, 256> bound_key_names{};
+    std::array<bool, 256> desired_keys{};
+    std::array<uint16_t, 64> bound_vk_list{};
+    size_t bound_vk_count = 0;
+
+    uint8_t bound_mouse_mask = 0;
+    uint8_t desired_mouse_mask = 0;
+    virtual_device::VirtualControllerState virtual_state{};
+    bool has_virtual_output = false;
+    bool has_virtual_trigger_override = false;
     bool layer_changed = false;
+    ButtonMask cancelled_inputs = 0;
+    std::string pending_profile_switch;
 
-    for (size_t m_idx = 0; m_idx < layer.mappings.size(); ++m_idx) {
-        const auto& mapping = layer.mappings[m_idx];
-        const bool input_pressed = hasButton(effective_buttons, mapping.input);
+    for (const auto& ca : layer.activators) {
+        const bool input_pressed = hasButton(effective_buttons, ca.input);
+        auto& rt_state = activator_states_[ca.state_index];
+        bool active = activator::evaluateActivator(ca.config, rt_state, input_pressed, state.timestamp_ns);
 
-        for (size_t a_idx = 0; a_idx < mapping.activators.size(); ++a_idx) {
-            const auto& act_cfg = mapping.activators[a_idx];
-            const uint64_t key = makeActivatorKey(active_layer_idx, m_idx, a_idx);
-            auto& rt_state = activator_states_[key];
+        // Activator priority cancellation: if a higher-priority activator already claimed this input, suppress lower ones.
+        if (hasButton(cancelled_inputs, ca.input)) {
+            active = false;
+        } else if (active && ca.config.cancels_lower_priority) {
+            cancelled_inputs |= toMask(ca.input);
+        }
 
-            const bool active = activator::evaluateActivator(act_cfg, rt_state, input_pressed, state.timestamp_ns);
-
-            switch (act_cfg.action.type) {
-                case profile::ActionType::Key:
-                    all_bound_keys.insert(act_cfg.action.key_code);
-                    if (active) desired_keys.insert(act_cfg.action.key_code);
-                    break;
-                case profile::ActionType::MouseButton:
-                    all_bound_mouse_buttons.insert(static_cast<uint8_t>(act_cfg.action.mouse_button));
-                    if (active) desired_mouse_buttons.insert(static_cast<uint8_t>(act_cfg.action.mouse_button));
-                    break;
-                case profile::ActionType::LayerShift:
-                    if (layer_manager_.applyShift(act_cfg.action.target_layer_id, act_cfg.action.layer_mode, active)) {
-                        layer_changed = true;
+        switch (ca.config.action.type) {
+            case profile::ActionType::Key: {
+                const uint16_t vk = ca.resolved_vk;
+                if (vk > 0 && vk < 256) {
+                    if (bound_key_names[vk] == nullptr) {
+                        bound_key_names[vk] = &ca.config.action.key_code;
+                        if (bound_vk_count < bound_vk_list.size()) {
+                            bound_vk_list[bound_vk_count++] = vk;
+                        }
                     }
-                    break;
-                case profile::ActionType::Macro:
-                    if (active && !rt_state.fired_this_hold) {
-                        macro_runner_.enqueue(act_cfg.action.macro_steps);
-                        rt_state.fired_this_hold = true;
-                    } else if (!active) {
-                        rt_state.fired_this_hold = false;
-                    }
-                    break;
-                default:
-                    break;
+                    if (active) desired_keys[vk] = true;
+                }
+                break;
             }
+            case profile::ActionType::MouseButton: {
+                const uint8_t bit = static_cast<uint8_t>(1u << static_cast<uint8_t>(ca.config.action.mouse_button));
+                bound_mouse_mask |= bit;
+                if (active) desired_mouse_mask |= bit;
+                break;
+            }
+            case profile::ActionType::VirtualButton: {
+                has_virtual_output = true;
+                if (active) {
+                    virtual_state.buttons |= toMask(ca.config.action.virtual_button);
+                }
+                break;
+            }
+            case profile::ActionType::VirtualAxis: {
+                has_virtual_output = true;
+                if (active) {
+                    const float v = ca.config.action.axis_value;
+                    switch (ca.config.action.virtual_axis) {
+                        case profile::VirtualAxisId::LeftStickX:  virtual_state.left_stick.x = v; break;
+                        case profile::VirtualAxisId::LeftStickY:  virtual_state.left_stick.y = v; break;
+                        case profile::VirtualAxisId::RightStickX: virtual_state.right_stick.x = v; break;
+                        case profile::VirtualAxisId::RightStickY: virtual_state.right_stick.y = v; break;
+                        case profile::VirtualAxisId::LeftTrigger:
+                            virtual_state.left_trigger = std::clamp(v, 0.0f, 1.0f);
+                            has_virtual_trigger_override = true;
+                            break;
+                        case profile::VirtualAxisId::RightTrigger:
+                            virtual_state.right_trigger = std::clamp(v, 0.0f, 1.0f);
+                            has_virtual_trigger_override = true;
+                            break;
+                    }
+                }
+                break;
+            }
+            case profile::ActionType::LayerShift:
+                if (layer_manager_.applyShift(ca.config.action.target_layer_id, ca.config.action.layer_mode, active)) {
+                    layer_changed = true;
+                }
+                break;
+            case profile::ActionType::Macro:
+                if (active && !rt_state.fired_this_hold) {
+                    macro_runner_.enqueue(ca.config.action.macro_steps);
+                    rt_state.fired_this_hold = true;
+                } else if (!active) {
+                    rt_state.fired_this_hold = false;
+                }
+                break;
+            case profile::ActionType::ProfileSwitch:
+                if (active && !rt_state.fired_this_hold) {
+                    pending_profile_switch = ca.config.action.target_profile_id;
+                    rt_state.fired_this_hold = true;
+                } else if (!active) {
+                    rt_state.fired_this_hold = false;
+                }
+                break;
+            default:
+                break;
         }
     }
 
-    if (layer_changed) {
-        // Release all owned outputs cleanly on layer transition to prevent stuck keys (Spec §5.2).
-        output_.releaseAllOwned();
+    if (!pending_profile_switch.empty() && on_profile_switch_) {
+        on_profile_switch_(pending_profile_switch);
         return;
     }
 
-    for (const auto& k : all_bound_keys) {
-        output_.setKeyState(k, desired_keys.contains(k));
-    }
-    for (uint8_t mb : all_bound_mouse_buttons) {
-        output_.setMouseButtonState(
-            static_cast<profile::MouseButtonId>(mb),
-            desired_mouse_buttons.contains(mb)
-        );
+    if (layer_changed) {
+        output_.releaseAllOwned();
+        if (virtual_manager_) virtual_manager_->resetToNeutral();
+        mouse_frac_x_ = 0.0f;
+        mouse_frac_y_ = 0.0f;
+        return;
     }
 
-    // Stick -> Mouse movement processing
-    auto applyStickMouse = [&](const StickState& raw_stick, const profile::StickMapping& sm) {
-        if (sm.output_mode != profile::StickOutputMode::Mouse) return;
-        const auto processed = analog::processStick(raw_stick, sm.config);
-        const int32_t dx = static_cast<int32_t>(std::lround(processed.x * sm.mouse_speed));
-        // Screen Y increases downward, while normalized stick +Y is upward
-        const int32_t dy = static_cast<int32_t>(std::lround(-processed.y * sm.mouse_speed));
-        if (dx != 0 || dy != 0) {
-            output_.moveMouseRelative(dx, dy);
+    auto bindKeyState = [&](uint16_t vk, const std::string& key_name, bool pressed) {
+        if (vk > 0 && vk < 256) {
+            if (bound_key_names[vk] == nullptr) {
+                bound_key_names[vk] = &key_name;
+                if (bound_vk_count < bound_vk_list.size()) {
+                    bound_vk_list[bound_vk_count++] = vk;
+                }
+            }
+            if (pressed) desired_keys[vk] = true;
         }
     };
 
-    applyStickMouse(state.left_stick, layer.left_stick);
-    applyStickMouse(state.right_stick, layer.right_stick);
+    float desired_haptic_left = 0.0f;
+    float desired_haptic_right = 0.0f;
+    bool any_stick_haptic_enabled = false;
+
+    // Stick -> Keyboard (WASD / directional keys), Mouse (sub-pixel accumulated), or VirtualStick
+    auto applyStick = [&](const StickState& raw_stick, const profile::StickMapping& sm, const CompiledStickKeys& vks, bool is_left) {
+        const auto processed = analog::processStick(raw_stick, sm.config);
+
+        if (sm.haptic_feedback && sm.haptic_strength > 0.0f) {
+            any_stick_haptic_enabled = true;
+            const float mag = std::clamp(std::hypot(processed.x, processed.y), 0.0f, 1.0f);
+            if (mag > 0.0f) {
+                const float strength = std::clamp(sm.haptic_strength, 0.0f, 1.0f);
+                // High-frequency motor (right) scales smoothly across full deflection for mouse-glide feel;
+                // Low-frequency motor (left) adds subtle outer-edge tactile resistance above 60% deflection.
+                const float right_m = mag * strength;
+                const float left_m = (mag > 0.6f) ? ((mag - 0.6f) / 0.4f) * strength * 0.35f : 0.0f;
+                desired_haptic_right = std::max(desired_haptic_right, right_m);
+                desired_haptic_left = std::max(desired_haptic_left, left_m);
+            }
+        }
+
+        if (sm.output_mode == profile::StickOutputMode::None) return;
+        if (sm.output_mode == profile::StickOutputMode::Keyboard) {
+            const float thresh = std::clamp(sm.key_threshold, 0.05f, 0.95f);
+            bindKeyState(vks.up_vk,    sm.key_up,    processed.y >= thresh);
+            bindKeyState(vks.down_vk,  sm.key_down,  processed.y <= -thresh);
+            bindKeyState(vks.right_vk, sm.key_right, processed.x >= thresh);
+            bindKeyState(vks.left_vk,  sm.key_left,  processed.x <= -thresh);
+        } else if (sm.output_mode == profile::StickOutputMode::Mouse) {
+            if (processed.x == 0.0f && processed.y == 0.0f) {
+                mouse_frac_x_ = 0.0f;
+                mouse_frac_y_ = 0.0f;
+                return;
+            }
+            mouse_frac_x_ += processed.x * sm.mouse_speed;
+            mouse_frac_y_ += -processed.y * sm.mouse_speed;
+            const int32_t dx = static_cast<int32_t>(std::trunc(mouse_frac_x_));
+            const int32_t dy = static_cast<int32_t>(std::trunc(mouse_frac_y_));
+            mouse_frac_x_ -= static_cast<float>(dx);
+            mouse_frac_y_ -= static_cast<float>(dy);
+            if (dx != 0 || dy != 0) {
+                output_.moveMouseRelative(dx, dy);
+            }
+        } else if (sm.output_mode == profile::StickOutputMode::VirtualStick) {
+            has_virtual_output = true;
+            if (is_left) virtual_state.left_stick = processed;
+            else virtual_state.right_stick = processed;
+        }
+    };
+
+    applyStick(state.left_stick, layer.left_stick, layer.left_stick_vks, true);
+    applyStick(state.right_stick, layer.right_stick, layer.right_stick_vks, false);
+
+    if (on_haptic_) {
+        if (desired_haptic_left > 0.0f || desired_haptic_right > 0.0f) {
+            constexpr uint64_t kHapticIntervalNs = 16'000'000ULL; // ~60Hz haptic update
+            const bool delta_significant =
+                std::abs(desired_haptic_left - last_haptic_left_) >= 0.02f ||
+                std::abs(desired_haptic_right - last_haptic_right_) >= 0.02f;
+            if (!haptic_active_ || (delta_significant && (state.timestamp_ns - last_haptic_ns_ >= kHapticIntervalNs))) {
+                on_haptic_(desired_haptic_left, desired_haptic_right);
+                haptic_active_ = true;
+                last_haptic_left_ = desired_haptic_left;
+                last_haptic_right_ = desired_haptic_right;
+                last_haptic_ns_ = state.timestamp_ns;
+            }
+        } else if (haptic_active_ && any_stick_haptic_enabled) {
+            on_haptic_(0.0f, 0.0f);
+            haptic_active_ = false;
+            last_haptic_left_ = 0.0f;
+            last_haptic_right_ = 0.0f;
+            last_haptic_ns_ = state.timestamp_ns;
+        } else if (haptic_active_) {
+            on_haptic_(0.0f, 0.0f);
+            haptic_active_ = false;
+            last_haptic_left_ = 0.0f;
+            last_haptic_right_ = 0.0f;
+        }
+    }
+
+    for (size_t i = 0; i < bound_vk_count; ++i) {
+        const uint16_t vk = bound_vk_list[i];
+        output_.setKeyState(*bound_key_names[vk], desired_keys[vk]);
+    }
+
+    for (uint8_t mb = 0; mb < 5; ++mb) {
+        const uint8_t bit = static_cast<uint8_t>(1u << mb);
+        if (bound_mouse_mask & bit) {
+            output_.setMouseButtonState(
+                static_cast<profile::MouseButtonId>(mb),
+                (desired_mouse_mask & bit) != 0
+            );
+        }
+    }
+
+    // Submit Virtual Xbox 360 state when profile uses virtual output or virtual bindings
+    const auto mode = snap->raw_profile->output_mode;
+    if (virtual_manager_ && virtual_manager_->isConnected() &&
+        (has_virtual_output || mode == profile::OutputMode::VirtualController || mode == profile::OutputMode::Hybrid)) {
+        if (!has_virtual_trigger_override) {
+            virtual_state.left_trigger = lt;
+            virtual_state.right_trigger = rt;
+        }
+        virtual_manager_->submitState(virtual_state);
+    }
 }
 
 } // namespace openmapper::remap

@@ -78,6 +78,33 @@ bool evaluateActivator(
             return st.output_active;
         }
 
+        case profile::ActivatorType::TriplePress: {
+            if (rising) {
+                if (st.tap_count > 0 && (now_ns - st.last_press_ns) <= msToNs(cfg.double_press_window_ms)) {
+                    st.tap_count++;
+                    st.last_press_ns = now_ns;
+                    st.output_active = (st.tap_count >= 3);
+                } else {
+                    st.tap_count = 1;
+                    st.last_press_ns = now_ns;
+                    st.output_active = false;
+                }
+            } else if (!pressed) {
+                st.output_active = false;
+                if (st.tap_count >= 3) {
+                    st.tap_count = 0;
+                } else if (st.tap_count > 0 && (now_ns - st.last_press_ns) > msToNs(cfg.double_press_window_ms)) {
+                    st.tap_count = 0;
+                }
+            }
+            return st.output_active;
+        }
+
+        case profile::ActivatorType::Release: {
+            st.output_active = falling;
+            return st.output_active;
+        }
+
         case profile::ActivatorType::Toggle: {
             if (rising) {
                 st.output_active = !st.output_active;

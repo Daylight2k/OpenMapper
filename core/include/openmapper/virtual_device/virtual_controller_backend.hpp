@@ -1,63 +1,60 @@
 #pragma once
 
 #include "openmapper/domain/result.hpp"
-#include "openmapper/domain/types.hpp"
-#include "openmapper/profile/profile.hpp"
+#include "openmapper/virtual_device/xbox360_report.hpp"
 
-#include <cstdint>
+#include <functional>
 #include <string>
 #include <string_view>
 
 namespace openmapper::virtual_device {
 
-using DeviceHandle = uint64_t;
+using RumbleCallback = std::function<void(float left_motor, float right_motor)>;
 
-struct VirtualDeviceConfig {
-    profile::VirtualControllerType type = profile::VirtualControllerType::Xbox360;
-    std::string label;
+struct VirtualBackendDiagnostics {
+    std::string backend_name;
+    bool driver_available = false;
+    bool connected = false;
+    std::string status_message;
+    uint64_t reports_submitted = 0;
+    uint64_t report_errors = 0;
+    uint64_t rumble_events_forwarded = 0;
 };
 
-struct DeviceFeedback {
-    float left_motor = 0.0f;
-    float right_motor = 0.0f;
-};
-
-// Driver-agnostic virtual controller backend interface (Spec §6.5, ADR-0002).
+// M2 Target Virtual Controller Backend Interface (Roadmap §4 M2, Spec §6.5).
 class IVirtualControllerBackend {
 public:
     virtual ~IVirtualControllerBackend() = default;
 
     virtual std::string_view name() const noexcept = 0;
     virtual bool isAvailable() const noexcept = 0;
+    virtual bool isConnected() const noexcept = 0;
     virtual std::string statusMessage() const = 0;
 
-    virtual Result<DeviceHandle> createDevice(const VirtualDeviceConfig& config) = 0;
-    virtual Result<void> updateState(DeviceHandle handle, const ControllerState& state) = 0;
-    virtual Result<void> sendFeedback(DeviceHandle handle, const DeviceFeedback& feedback) = 0;
-    virtual Result<void> destroyDevice(DeviceHandle handle) = 0;
+    virtual Result<void> connect() = 0;
+    virtual void disconnect() = 0;
+    virtual Result<void> submitReport(const VirtualControllerState& state) = 0;
+    virtual void setRumbleCallback(RumbleCallback cb) = 0;
 };
 
-// Phase 0-2 default backend: explicitly reports unavailable rather than fabricating support.
+// Safe default backend when no signed virtual Xbox 360 kernel/VHF driver is installed.
 class NullVirtualControllerBackend final : public IVirtualControllerBackend {
 public:
-    std::string_view name() const noexcept override { return "None (VHF Phase 5 Pending)"; }
+    std::string_view name() const noexcept override { return "None (Driver Not Installed)"; }
     bool isAvailable() const noexcept override { return false; }
+    bool isConnected() const noexcept override { return false; }
     std::string statusMessage() const override {
-        return "Virtual controller driver not installed. Keyboard/Mouse output is active; VHF UMDF2 backend scheduled for Phase 5.";
+        return "No signed virtual Xbox 360 driver installed. Keyboard/Mouse remapping is active; install a signed VHF/XUSB driver to enable Virtual Xbox 360 output.";
     }
 
-    Result<DeviceHandle> createDevice(const VirtualDeviceConfig&) override {
-        return Result<DeviceHandle>::err("BACKEND_UNAVAILABLE", statusMessage());
-    }
-    Result<void> updateState(DeviceHandle, const ControllerState&) override {
+    Result<void> connect() override {
         return Result<void>::err("BACKEND_UNAVAILABLE", statusMessage());
     }
-    Result<void> sendFeedback(DeviceHandle, const DeviceFeedback&) override {
+    void disconnect() override {}
+    Result<void> submitReport(const VirtualControllerState&) override {
         return Result<void>::err("BACKEND_UNAVAILABLE", statusMessage());
     }
-    Result<void> destroyDevice(DeviceHandle) override {
-        return Result<void>::ok();
-    }
+    void setRumbleCallback(RumbleCallback) override {}
 };
 
 } // namespace openmapper::virtual_device

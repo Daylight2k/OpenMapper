@@ -128,9 +128,12 @@ struct DeviceInfo {
 struct EngineMetrics {
     double report_rate_hz = 0.0;
     double avg_processing_us = 0.0;
+    double p95_processing_us = 0.0;
+    double p99_processing_us = 0.0;
     double max_processing_us = 0.0;
     uint64_t total_cycles = 0;
     uint64_t missed_cycles = 0;
+    uint64_t disconnect_recoveries = 0;
 };
 
 struct EngineStatus {

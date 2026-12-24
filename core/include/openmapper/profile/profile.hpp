@@ -34,6 +34,8 @@ enum class ActivatorType : uint8_t {
     Hold,
     LongPress,
     DoublePress,
+    TriplePress,
+    Release,
     Toggle,
     Turbo
 };
@@ -43,8 +45,19 @@ enum class ActionType : uint8_t {
     Key,
     MouseButton,
     VirtualButton,
+    VirtualAxis,
     LayerShift,
-    Macro
+    Macro,
+    ProfileSwitch
+};
+
+enum class VirtualAxisId : uint8_t {
+    LeftStickX = 0,
+    LeftStickY,
+    RightStickX,
+    RightStickY,
+    LeftTrigger,
+    RightTrigger
 };
 
 enum class MouseButtonId : uint8_t {
@@ -57,7 +70,8 @@ enum class MouseButtonId : uint8_t {
 
 enum class LayerShiftMode : uint8_t {
     Hold = 0,
-    Toggle
+    Toggle,
+    Persistent
 };
 
 enum class MacroStepType : uint8_t {
@@ -79,9 +93,12 @@ struct Action {
     std::string key_code;                     // For Key
     MouseButtonId mouse_button = MouseButtonId::Left; // For MouseButton
     ButtonId virtual_button = ButtonId::None; // For VirtualButton
+    VirtualAxisId virtual_axis = VirtualAxisId::LeftStickX; // For VirtualAxis
+    float axis_value = 0.0f;                  // [-1.0, 1.0] for VirtualAxis
     std::string target_layer_id;              // For LayerShift
     LayerShiftMode layer_mode = LayerShiftMode::Hold;
     std::vector<MacroStep> macro_steps;       // For Macro
+    std::string target_profile_id;            // For ProfileSwitch
 };
 
 struct ActivatorConfig {
@@ -90,6 +107,8 @@ struct ActivatorConfig {
     uint32_t double_press_window_ms = 300;
     uint32_t turbo_interval_ms = 80;
     Action action{};
+    int32_t priority = 0;                     // Higher priority evaluates first & can cancel lower on same input
+    bool cancels_lower_priority = false;
 };
 
 struct ButtonMapping {
@@ -100,13 +119,21 @@ struct ButtonMapping {
 enum class StickOutputMode : uint8_t {
     None = 0,
     VirtualStick,
-    Mouse
+    Mouse,
+    Keyboard
 };
 
 struct StickMapping {
     analog::StickConfig config{};
     StickOutputMode output_mode = StickOutputMode::None;
     float mouse_speed = 12.0f; // pixels per tick at full deflection
+    std::string key_up = "W";
+    std::string key_down = "S";
+    std::string key_left = "A";
+    std::string key_right = "D";
+    float key_threshold = 0.35f; // deflection threshold [0..1] for Keyboard mode
+    bool haptic_feedback = false; // subtle rumble proportional to stick deflection (e.g. RS mouse glide)
+    float haptic_strength = 0.25f; // [0.0..1.0] max rumble intensity
 };
 
 struct Layer {

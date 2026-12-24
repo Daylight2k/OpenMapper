@@ -31,4 +31,23 @@ Result<ControllerState> normalizeDualSenseBt(std::span<const uint8_t> report, ui
 // DualShock 4 USB report (Report ID 0x01, >= 64 bytes).
 Result<ControllerState> normalizeDualShock4Usb(std::span<const uint8_t> report, uint64_t timestamp_ns) noexcept;
 
+// DualShock 4 Bluetooth report (Report ID 0x11, >= 78 bytes).
+Result<ControllerState> normalizeDualShock4Bt(std::span<const uint8_t> report, uint64_t timestamp_ns) noexcept;
+
+// Nintendo Switch Pro full input report (Report ID 0x30, >= 49 bytes, USB or BT).
+Result<ControllerState> normalizeSwitchProFull(std::span<const uint8_t> report, uint64_t timestamp_ns) noexcept;
+
+// Nintendo Switch Pro simple HID report (Report ID 0x3F, >= 12 bytes, default BT).
+Result<ControllerState> normalizeSwitchProSimple(std::span<const uint8_t> report, uint64_t timestamp_ns) noexcept;
+
+// Generic HID / 8BitDo DirectInput-style gamepad report (>= 8 bytes).
+Result<ControllerState> normalizeGenericHidGamepad(std::span<const uint8_t> report, uint64_t timestamp_ns) noexcept;
+
+// Extract battery percentage [0..100] from raw HID report when supported by the controller format.
+std::optional<uint8_t> extractHidBatteryPercent(
+    ControllerFamily family,
+    ConnectionMode mode,
+    std::span<const uint8_t> report
+) noexcept;
+
 } // namespace openmapper::normalize

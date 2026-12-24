@@ -18,6 +18,7 @@ public:
 
 private:
     std::string default_layer_id_ = "main";
+    std::string persistent_layer_id_;
     std::string active_layer_id_ = "main";
     std::string held_layer_id_;
     std::string toggled_layer_id_;

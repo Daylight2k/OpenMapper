@@ -7,23 +7,29 @@
 #include "openmapper/macro_engine/macro_runner.hpp"
 #include "openmapper/output/output_sink.hpp"
 #include "openmapper/profile/profile.hpp"
+#include "openmapper/virtual_device/virtual_device_manager.hpp"
 
 #include <atomic>
+#include <cstdint>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
-#include <unordered_map>
+#include <vector>
 
 namespace openmapper::remap {
 
 class MappingEngine {
 public:
-    explicit MappingEngine(output::IOutputSink& output_sink);
+    explicit MappingEngine(
+        output::IOutputSink& output_sink,
+        virtual_device::VirtualDeviceManager* virtual_manager = nullptr
+    );
 
-    // Hot-reload: validates, swaps immutable profile snapshot, and releases stale owned outputs.
+    // Hot-reload: validates, pre-compiles zero-alloc snapshot, swaps atomically, releases stale outputs.
     Result<profile::ValidationReport> applyProfile(profile::Profile new_profile);
 
-    // Processes one normalized controller frame. Hot-loop safe (no disk/UI I/O).
+    // Processes one normalized controller frame. Zero heap allocations in the hot loop.
     void processFrame(const ControllerState& state);
 
     // Safety operations (Spec §13.1): release all owned outputs immediately.
@@ -33,23 +39,66 @@ public:
     void setRemappingEnabled(bool enabled);
     bool isRemappingEnabled() const noexcept { return remapping_enabled_.load(std::memory_order_acquire); }
 
+    void setProfileSwitchCallback(std::function<void(const std::string& profile_id)> cb);
+    void setHapticCallback(std::function<void(float left_motor, float right_motor)> cb);
+
     std::shared_ptr<const profile::Profile> activeProfile() const noexcept;
     std::string activeLayerId() const;
 
 private:
+    struct CompiledActivator {
+        ButtonId input = ButtonId::None;
+        profile::ActivatorConfig config{};
+        uint16_t resolved_vk = 0; // Pre-resolved Win32 VK for zero-alloc hot-loop aggregation
+        size_t state_index = 0;
+    };
+
+    struct CompiledStickKeys {
+        uint16_t up_vk = 0;
+        uint16_t down_vk = 0;
+        uint16_t left_vk = 0;
+        uint16_t right_vk = 0;
+    };
+
+    struct CompiledLayer {
+        std::string id;
+        std::vector<CompiledActivator> activators;
+        profile::StickMapping left_stick{};
+        CompiledStickKeys left_stick_vks{};
+        profile::StickMapping right_stick{};
+        CompiledStickKeys right_stick_vks{};
+        analog::TriggerConfig left_trigger{};
+        analog::TriggerConfig right_trigger{};
+    };
+
+    struct CompiledSnapshot {
+        std::shared_ptr<const profile::Profile> raw_profile;
+        std::vector<CompiledLayer> layers;
+        size_t total_activator_states = 0;
+    };
+
     void resetRuntimeStateLocked();
 
     output::IOutputSink& output_;
+    virtual_device::VirtualDeviceManager* virtual_manager_ = nullptr;
     macro_engine::MacroRunner macro_runner_;
+    std::function<void(const std::string&)> on_profile_switch_;
+    std::function<void(float, float)> on_haptic_;
     std::atomic<bool> remapping_enabled_{true};
 
     mutable std::mutex profile_mutex_;
-    std::shared_ptr<const profile::Profile> active_profile_;
+    std::shared_ptr<const CompiledSnapshot> active_snapshot_;
 
     mutable std::mutex runtime_mutex_;
     layer::LayerManager layer_manager_;
-    std::unordered_map<uint64_t, activator::ActivatorRuntimeState> activator_states_;
-    std::string last_applied_profile_id_;
+    std::vector<activator::ActivatorRuntimeState> activator_states_;
+    const CompiledSnapshot* last_seen_snapshot_ = nullptr;
+    float mouse_frac_x_ = 0.0f;
+    float mouse_frac_y_ = 0.0f;
+    bool haptic_active_ = false;
+    float last_haptic_left_ = 0.0f;
+    float last_haptic_right_ = 0.0f;
+    uint64_t last_haptic_ns_ = 0;
 };
 
 } // namespace openmapper::remap

@@ -5,7 +5,7 @@ import { XboxControllerSvg } from '../../assets/controllers/XboxControllerSvg';
 import { AiMappingModal } from '../../components/AiMappingModal';
 import { ShareProfileModal } from '../../components/ShareProfileModal';
 import { useAppStore } from '../../store/useAppStore';
-import type { ActivatorType, ButtonId, MappingAction, MouseButtonId } from '../../types/ipc';
+import type { ActivatorType, ButtonId, MappingAction, MouseButtonId, StickOutputMode } from '../../types/ipc';
 
 const KEY_OPTIONS = [
   'Space', 'W', 'A', 'S', 'D', 'E', 'F', 'R', 'Q', 'C', 'V', '1', '2', '3', '4',
@@ -125,6 +125,32 @@ export const MappingStudioPage: React.FC = () => {
   };
 
   const rightStickCurve = mainLayer.sticks.RIGHT_STICK.curve_type;
+
+  const updateStickMapping = (
+    stickKey: 'LEFT_STICK' | 'RIGHT_STICK',
+    patch: Partial<{
+      output_mode: StickOutputMode;
+      mouse_speed: number;
+      key_up: string;
+      key_down: string;
+      key_left: string;
+      key_right: string;
+      haptic_feedback: boolean;
+      haptic_strength: number;
+    }>
+  ) => {
+    const next = structuredClone(editingProfile);
+    const stick = next.layers[0].sticks[stickKey];
+    Object.assign(stick, patch);
+    if (patch.output_mode === 'Keyboard') {
+      stick.key_up = stick.key_up || 'W';
+      stick.key_down = stick.key_down || 'S';
+      stick.key_left = stick.key_left || 'A';
+      stick.key_right = stick.key_right || 'D';
+      stick.key_threshold = stick.key_threshold ?? 0.35;
+    }
+    setEditingProfile(next);
+  };
 
   return (
     <div className="-m-6 flex h-[calc(100%+3rem)] overflow-hidden bg-[#080b11]">
@@ -449,6 +475,130 @@ export const MappingStudioPage: React.FC = () => {
                     </span>
                   </div>
                 </div>
+              </div>
+
+              {/* Analog Sticks (LS / RS) Mapping */}
+              <div className="space-y-3 border-t border-slate-800/80 pt-4">
+                <div className="text-xs font-semibold text-slate-200">Analog Sticks (LS / RS)</div>
+                {(['LEFT_STICK', 'RIGHT_STICK'] as const).map((stickKey) => {
+                  const stick = mainLayer.sticks[stickKey];
+                  const label = stickKey === 'LEFT_STICK' ? 'LS (Left Stick)' : 'RS (Right Stick)';
+                  return (
+                    <div key={stickKey} className="rounded-lg border border-slate-800 bg-[#0f1420] p-2.5 space-y-2">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-300">{label}</span>
+                        <select
+                          value={stick.output_mode}
+                          onChange={(e) =>
+                            updateStickMapping(stickKey, { output_mode: e.target.value as StickOutputMode })
+                          }
+                          className="rounded-md border border-slate-700 bg-[#0b0f18] px-2 py-1 text-[11px] text-slate-200 focus:border-cyan-500 focus:outline-none"
+                        >
+                          <option value="None">Off</option>
+                          <option value="Keyboard">Keyboard (WASD / Arrows)</option>
+                          <option value="Mouse">Mouse Look</option>
+                          <option value="VirtualStick">Virtual Stick</option>
+                        </select>
+                      </div>
+
+                      {stick.output_mode === 'Keyboard' && (
+                        <div className="flex items-center justify-between gap-1.5 text-[10px] text-slate-400">
+                          <span className="font-mono text-cyan-300">
+                            {stick.key_up || 'W'}/{stick.key_left || 'A'}/{stick.key_down || 'S'}/{stick.key_right || 'D'}
+                          </span>
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateStickMapping(stickKey, {
+                                  key_up: 'W',
+                                  key_down: 'S',
+                                  key_left: 'A',
+                                  key_right: 'D',
+                                })
+                              }
+                              className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-slate-200 hover:border-cyan-500/60"
+                            >
+                              WASD
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                updateStickMapping(stickKey, {
+                                  key_up: 'Up',
+                                  key_down: 'Down',
+                                  key_left: 'Left',
+                                  key_right: 'Right',
+                                })
+                              }
+                              className="rounded border border-slate-700 bg-slate-800/80 px-1.5 py-0.5 text-slate-200 hover:border-cyan-500/60"
+                            >
+                              Arrows
+                            </button>
+                          </div>
+                        </div>
+                      )}
+
+                      {stick.output_mode === 'Mouse' && (
+                        <div className="flex items-center gap-2 text-[10px] text-slate-400">
+                          <span>Speed</span>
+                          <input
+                            type="range"
+                            min={1}
+                            max={30}
+                            step={1}
+                            value={stick.mouse_speed}
+                            onChange={(e) =>
+                              updateStickMapping(stickKey, { mouse_speed: Number(e.target.value) })
+                            }
+                            className="h-1 flex-1 accent-cyan-500"
+                          />
+                          <span className="w-6 text-right font-mono text-slate-200">{stick.mouse_speed}</span>
+                        </div>
+                      )}
+
+                      {stickKey === 'RIGHT_STICK' && (
+                        <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
+                          <label className="flex cursor-pointer items-center justify-between text-[10px] text-slate-300">
+                            <span>Rung cảm giác di chuột (Haptic)</span>
+                            <input
+                              type="checkbox"
+                              checked={Boolean(stick.haptic_feedback)}
+                              onChange={(e) =>
+                                updateStickMapping(stickKey, {
+                                  haptic_feedback: e.target.checked,
+                                  haptic_strength: stick.haptic_strength ?? 0.25,
+                                })
+                              }
+                              className="h-3.5 w-3.5 accent-cyan-500"
+                            />
+                          </label>
+                          {stick.haptic_feedback && (
+                            <div className="flex items-center gap-2 text-[10px] text-slate-400">
+                              <span>Rung</span>
+                              <input
+                                type="range"
+                                min={5}
+                                max={100}
+                                step={5}
+                                value={Math.round((stick.haptic_strength ?? 0.25) * 100)}
+                                onChange={(e) =>
+                                  updateStickMapping(stickKey, {
+                                    haptic_strength: Number(e.target.value) / 100,
+                                  })
+                                }
+                                className="h-1 flex-1 accent-cyan-500"
+                              />
+                              <span className="w-8 text-right font-mono text-slate-200">
+                                {Math.round((stick.haptic_strength ?? 0.25) * 100)}%
+                              </span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
               </div>
 
               {/* Mapped Controls Pill List */}

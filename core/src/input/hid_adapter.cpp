@@ -1,4 +1,5 @@
 #include "openmapper/input/hid_adapter.hpp"
+#include "openmapper/device/device_registry.hpp"
 #include "openmapper/normalize/input_normalizer.hpp"
 
 #define WIN32_LEAN_AND_MEAN
@@ -9,19 +10,12 @@
 #include <array>
 #include <chrono>
 #include <cstdio>
+#include <unordered_set>
 #include <vector>
 
 namespace openmapper::input {
 
 namespace {
-
-constexpr uint16_t kSonyVid = 0x054C;
-constexpr uint16_t kDualSensePid = 0x0CE6;
-constexpr uint16_t kDualSenseEdgePid = 0x0DF2;
-constexpr uint16_t kDualShock4V1Pid = 0x05C4;
-constexpr uint16_t kDualShock4V2Pid = 0x09CC;
-constexpr uint16_t kNintendoVid = 0x057E;
-constexpr uint16_t kSwitchProPid = 0x2009;
 
 uint64_t steadyNowNs() noexcept {
     return static_cast<uint64_t>(
@@ -31,21 +25,13 @@ uint64_t steadyNowNs() noexcept {
     );
 }
 
-std::optional<ControllerFamily> classifySupportedHid(uint16_t vid, uint16_t pid) noexcept {
-    if (vid == kSonyVid) {
-        if (pid == kDualSensePid || pid == kDualSenseEdgePid) return ControllerFamily::DualSense;
-        if (pid == kDualShock4V1Pid || pid == kDualShock4V2Pid) return ControllerFamily::DualShock4;
-    }
-    if (vid == kNintendoVid && pid == kSwitchProPid) {
-        return ControllerFamily::SwitchPro;
-    }
-    return std::nullopt;
-}
-
-std::string formatHex4(uint16_t value) {
-    char buf[8]{};
-    std::snprintf(buf, sizeof(buf), "%04x", value);
-    return std::string(buf);
+std::string wideToUtf8(const wchar_t* wstr) {
+    if (!wstr || !*wstr) return {};
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
+    if (needed <= 1) return {};
+    std::string out(static_cast<size_t>(needed - 1), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), needed, nullptr, nullptr);
+    return out;
 }
 
 } // namespace
@@ -55,6 +41,7 @@ struct HidAdapter::OpenHidDevice {
     ControllerFamily family = ControllerFamily::Unknown;
     ConnectionMode mode = ConnectionMode::Unknown;
     USHORT input_report_len = 64;
+    std::optional<uint8_t> last_battery_percent;
     std::vector<uint8_t> buffer;
 
     ~OpenHidDevice() {
@@ -116,12 +103,6 @@ std::vector<DeviceInfo> HidAdapter::enumerateDevices() {
             continue;
         }
 
-        const auto family = classifySupportedHid(attrs.VendorID, attrs.ProductID);
-        if (!family) {
-            CloseHandle(h);
-            continue;
-        }
-
         PHIDP_PREPARSED_DATA preparsed = nullptr;
         HIDP_CAPS caps{};
         if (!HidD_GetPreparsedData(h, &preparsed) ||
@@ -132,72 +113,53 @@ std::vector<DeviceInfo> HidAdapter::enumerateDevices() {
         }
         HidD_FreePreparsedData(preparsed);
 
-        // Filter to gamepad usage page (0x01, usage 0x05)
-        if (caps.UsagePage != 0x01 || (caps.Usage != 0x05 && caps.Usage != 0x04)) {
+        const auto spec = device::classifyHidDevice(attrs.VendorID, attrs.ProductID, caps.UsagePage, caps.Usage);
+        // Skip Xbox controllers here (handled natively by XInputAdapter) and non-gamepad HID interfaces.
+        if (!spec || spec->family == ControllerFamily::Xbox) {
             CloseHandle(h);
             continue;
         }
 
-        // Distinguish USB vs Bluetooth by input report length on DualSense/DS4
-        ConnectionMode conn_mode = ConnectionMode::Usb;
-        if ((*family == ControllerFamily::DualSense || *family == ControllerFamily::DualShock4) &&
-            caps.InputReportByteLength >= 78) {
-            conn_mode = ConnectionMode::Bluetooth;
+        const std::string dev_path_utf8 = wideToUtf8(detail->DevicePath);
+        wchar_t serial_buf[128]{};
+        std::string serial_utf8;
+        if (HidD_GetSerialNumberString(h, serial_buf, sizeof(serial_buf))) {
+            serial_utf8 = wideToUtf8(serial_buf);
         }
 
-        std::string id = "hid:" + formatHex4(attrs.VendorID) + ":" + formatHex4(attrs.ProductID) + ":" + std::to_string(idx);
+        const ConnectionMode conn_mode = device::detectHidTransport(
+            spec->family, caps.InputReportByteLength, dev_path_utf8
+        );
+        const std::string id = device::buildStableHidDeviceId(
+            attrs.VendorID, attrs.ProductID, serial_utf8, dev_path_utf8
+        );
 
         DeviceInfo info{};
         info.id = id;
-        info.family = *family;
+        info.name = std::string(spec->name);
+        info.family = spec->family;
         info.connection_mode = conn_mode;
         info.vendor_id = attrs.VendorID;
         info.product_id = attrs.ProductID;
+        info.serial_number = serial_utf8;
         info.backend = "WindowsHID";
         info.connected = true;
         info.is_virtual = false;
-
-        switch (*family) {
-            case ControllerFamily::DualSense:
-                info.name = "PlayStation DualSense";
-                info.capabilities.has_gyro = true;
-                info.capabilities.has_accelerometer = true;
-                info.capabilities.has_touchpad = true;
-                info.capabilities.has_rumble = true;
-                info.capabilities.has_led = true;
-                info.capabilities.has_adaptive_triggers = true;
-                break;
-            case ControllerFamily::DualShock4:
-                info.name = "PlayStation DualShock 4";
-                info.capabilities.has_gyro = true;
-                info.capabilities.has_accelerometer = true;
-                info.capabilities.has_touchpad = true;
-                info.capabilities.has_rumble = true;
-                info.capabilities.has_led = true;
-                break;
-            case ControllerFamily::SwitchPro:
-                info.name = "Nintendo Switch Pro Controller";
-                info.capabilities.analog_triggers = false;
-                info.capabilities.has_gyro = true;
-                info.capabilities.has_accelerometer = true;
-                info.capabilities.has_rumble = true;
-                break;
-            default:
-                info.name = "HID Gamepad";
-                break;
-        }
+        info.capabilities = spec->capabilities;
 
         {
             std::scoped_lock lock(mutex_);
-            if (!open_devices_.contains(id)) {
+            auto existing = open_devices_.find(id);
+            if (existing == open_devices_.end()) {
                 auto dev = std::make_unique<OpenHidDevice>();
                 dev->handle = h;
-                dev->family = *family;
+                dev->family = spec->family;
                 dev->mode = conn_mode;
                 dev->input_report_len = caps.InputReportByteLength;
                 dev->buffer.resize(caps.InputReportByteLength);
                 open_devices_.emplace(id, std::move(dev));
             } else {
+                info.battery_percent = existing->second->last_battery_percent;
                 CloseHandle(h);
             }
         }
@@ -206,6 +168,23 @@ std::vector<DeviceInfo> HidAdapter::enumerateDevices() {
     }
 
     SetupDiDestroyDeviceInfoList(dev_info);
+
+    // Prune handles for HID devices that are no longer connected (hotplug cleanup).
+    {
+        std::unordered_set<std::string> live_ids;
+        live_ids.reserve(result.size());
+        for (const auto& d : result) live_ids.insert(d.id);
+
+        std::scoped_lock lock(mutex_);
+        for (auto it = open_devices_.begin(); it != open_devices_.end(); ) {
+            if (!live_ids.contains(it->first)) {
+                it = open_devices_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
     return result;
 }
 
@@ -233,7 +212,11 @@ std::optional<ControllerState> HidAdapter::pollDevice(const std::string& device_
                 return std::nullopt;
             }
         } else {
+            const DWORD err = GetLastError();
             CloseHandle(ov.hEvent);
+            if (err == ERROR_DEVICE_NOT_CONNECTED || err == ERROR_GEN_FAILURE || err == ERROR_INVALID_HANDLE) {
+                open_devices_.erase(it);
+            }
             return std::nullopt;
         }
     }
@@ -243,14 +226,30 @@ std::optional<ControllerState> HidAdapter::pollDevice(const std::string& device_
     const auto span = std::span<const uint8_t>(dev.buffer.data(), bytes_read);
     const uint64_t ts = steadyNowNs();
 
+    if (auto batt = normalize::extractHidBatteryPercent(dev.family, dev.mode, span)) {
+        dev.last_battery_percent = batt;
+    }
+
     if (dev.family == ControllerFamily::DualSense) {
         auto res = (dev.mode == ConnectionMode::Bluetooth)
             ? normalize::normalizeDualSenseBt(span, ts)
             : normalize::normalizeDualSenseUsb(span, ts);
         return res ? std::optional<ControllerState>(res.value()) : std::nullopt;
     }
-    if (dev.family == ControllerFamily::DualShock4 && dev.mode == ConnectionMode::Usb) {
-        auto res = normalize::normalizeDualShock4Usb(span, ts);
+    if (dev.family == ControllerFamily::DualShock4) {
+        auto res = (dev.mode == ConnectionMode::Bluetooth)
+            ? normalize::normalizeDualShock4Bt(span, ts)
+            : normalize::normalizeDualShock4Usb(span, ts);
+        return res ? std::optional<ControllerState>(res.value()) : std::nullopt;
+    }
+    if (dev.family == ControllerFamily::SwitchPro) {
+        auto res = (span[0] == 0x30)
+            ? normalize::normalizeSwitchProFull(span, ts)
+            : normalize::normalizeSwitchProSimple(span, ts);
+        return res ? std::optional<ControllerState>(res.value()) : std::nullopt;
+    }
+    if (dev.family == ControllerFamily::GenericHid) {
+        auto res = normalize::normalizeGenericHidGamepad(span, ts);
         return res ? std::optional<ControllerState>(res.value()) : std::nullopt;
     }
 

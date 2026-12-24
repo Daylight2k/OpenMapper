@@ -5,11 +5,12 @@
 #include "openmapper/domain/types.hpp"
 #include "openmapper/game_monitor/foreground_monitor.hpp"
 #include "openmapper/game_monitor/game_library.hpp"
+#include "openmapper/hidhide/hidhide_manager.hpp"
 #include "openmapper/ipc/named_pipe_server.hpp"
 #include "openmapper/output/keyboard_mouse_output.hpp"
 #include "openmapper/profile/profile.hpp"
 #include "openmapper/remap/mapping_engine.hpp"
-#include "openmapper/virtual_device/virtual_controller_backend.hpp"
+#include "openmapper/virtual_device/virtual_device_manager.hpp"
 
 #include <atomic>
 #include <filesystem>
@@ -47,13 +48,15 @@ private:
 
     device::DeviceManager device_manager_;
     output::KeyboardMouseOutput kb_mouse_output_;
-    std::unique_ptr<virtual_device::IVirtualControllerBackend> virtual_backend_;
+    virtual_device::VirtualDeviceManager virtual_device_manager_;
+    hidhide::HidHideManager hidhide_manager_;
     profile::ProfileStore profile_store_;
     mutable std::mutex game_mutex_;
     game_monitor::GameLibrary game_library_;
     game_monitor::ForegroundMonitor foreground_monitor_;
     std::string active_game_title_;
     std::string active_game_exe_;
+    std::string pending_profile_switch_id_;
     remap::MappingEngine mapping_engine_;
     diagnostics::MetricsCollector metrics_;
     ipc::NamedPipeServer ipc_server_;

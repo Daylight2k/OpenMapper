@@ -4,6 +4,7 @@ add_library(openmapper_core STATIC
     src/analog/stick_processor.cpp
     src/input/xinput_adapter.cpp
     src/input/hid_adapter.cpp
+    src/device/device_registry.cpp
     src/device/device_manager.cpp
     src/profile/profile.cpp
     src/activator/activator_engine.cpp
@@ -12,6 +13,9 @@ add_library(openmapper_core STATIC
     src/game_monitor/game_library.cpp
     src/game_monitor/foreground_monitor.cpp
     src/output/keyboard_mouse_output.cpp
+    src/virtual_device/xbox360_report.cpp
+    src/virtual_device/virtual_device_manager.cpp
+    src/hidhide/hidhide_manager.cpp
     src/remap/mapping_engine.cpp
     src/ipc/named_pipe_server.cpp
     src/engine/core_engine.cpp
@@ -47,6 +51,10 @@ if(OPENMAPPER_BUILD_TESTS)
         tests/test_profile.cpp
         tests/test_mapping_engine.cpp
         tests/test_game_library_macro.cpp
+        tests/test_m1_reliability.cpp
+        tests/test_m2_virtual_xbox360.cpp
+        tests/test_m3_advanced_mapping.cpp
+        tests/test_m4_controller_compatibility.cpp
     )
 
     target_link_libraries(openmapper_tests

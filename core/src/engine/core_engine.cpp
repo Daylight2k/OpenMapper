@@ -100,9 +100,12 @@ nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& act
         {"metrics", {
             {"report_rate_hz", st.metrics.report_rate_hz},
             {"avg_processing_us", st.metrics.avg_processing_us},
+            {"p95_processing_us", st.metrics.p95_processing_us},
+            {"p99_processing_us", st.metrics.p99_processing_us},
             {"max_processing_us", st.metrics.max_processing_us},
             {"total_cycles", st.metrics.total_cycles},
-            {"missed_cycles", st.metrics.missed_cycles}
+            {"missed_cycles", st.metrics.missed_cycles},
+            {"disconnect_recoveries", st.metrics.disconnect_recoveries}
         }}
     };
 }
@@ -111,18 +114,40 @@ nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& act
 
 CoreEngine::CoreEngine(std::filesystem::path profile_dir, std::function<void()> on_shutdown_requested)
     : on_shutdown_requested_(std::move(on_shutdown_requested)),
-      virtual_backend_(std::make_unique<virtual_device::NullVirtualControllerBackend>()),
+      virtual_device_manager_(std::make_unique<virtual_device::NullVirtualControllerBackend>()),
+      hidhide_manager_(profile_dir.parent_path() / "hidden_devices.json"),
       profile_store_(profile_dir),
       game_library_(profile_dir.parent_path() / "games.json"),
       foreground_monitor_([this](const game_monitor::ForegroundWindowInfo& info) {
           onForegroundWindowChanged(info);
       }),
-      mapping_engine_(kb_mouse_output_),
+      mapping_engine_(kb_mouse_output_, &virtual_device_manager_),
       ipc_server_([this](const std::string& cmd, const nlohmann::json& payload) {
           return handleIpcCommand(cmd, payload);
       }) {
     device_manager_.registerAdapter(std::make_unique<input::XInputAdapter>());
     device_manager_.registerAdapter(std::make_unique<input::HidAdapter>());
+
+    // Forward virtual Xbox 360 rumble back to the active physical controller.
+    virtual_device_manager_.setRumbleForwardCallback([this](float left, float right) {
+        const auto devs = device_manager_.getConnectedDevices();
+        if (!devs.empty()) {
+            device_manager_.setRumble(devs.front().id, left, right);
+        }
+    });
+
+    // Defer ProfileSwitch actions out of processFrame() to avoid disk I/O inside the hot loop.
+    mapping_engine_.setProfileSwitchCallback([this](const std::string& target_profile_id) {
+        pending_profile_switch_id_ = target_profile_id;
+    });
+
+    // Forward stick deflection haptic feedback (e.g. Right Stick mouse glide) to the active physical controller.
+    mapping_engine_.setHapticCallback([this](float left, float right) {
+        const auto devs = device_manager_.getConnectedDevices();
+        if (!devs.empty()) {
+            device_manager_.setRumble(devs.front().id, left, right);
+        }
+    });
 
     if (profile_store_.listProfiles().empty()) {
         auto def = profile::createDefaultDesktopProfile();
@@ -160,7 +185,10 @@ void CoreEngine::stopLoopsAndReleaseResources() {
     if (input_thread_.joinable()) {
         input_thread_.join();
     }
-    // 4. Close all open HID device handles
+    // 4. Disconnect virtual controller safely (submits neutral report) and recover owned HidHide rules
+    virtual_device_manager_.disconnectSafe();
+    hidhide_manager_.recoverAllOwned();
+    // 5. Close all open HID device handles
     device_manager_.closeAll();
 }
 
@@ -185,9 +213,10 @@ EngineStatus CoreEngine::getStatus() const {
         st.active_profile_name = p->name;
     }
     st.active_layer_id = mapping_engine_.activeLayerId();
-    st.virtual_backend_name = std::string(virtual_backend_->name());
-    st.virtual_backend_available = virtual_backend_->isAvailable();
-    st.virtual_backend_status = virtual_backend_->statusMessage();
+    const auto vdiag = virtual_device_manager_.diagnostics();
+    st.virtual_backend_name = vdiag.backend_name;
+    st.virtual_backend_available = vdiag.driver_available;
+    st.virtual_backend_status = vdiag.status_message;
     st.connected_device_count = static_cast<uint32_t>(device_manager_.getConnectedDevices().size());
     st.metrics = metrics_.snapshot();
     return st;
@@ -259,35 +288,42 @@ void CoreEngine::inputLoop(std::stop_token st) {
     using clock = std::chrono::steady_clock;
     auto last_discovery = clock::now() - std::chrono::seconds(5);
     auto last_preview_emit = clock::now();
-    bool had_device = false;
+    std::string active_input_device_id;
 
     while (!st.stop_requested()) {
         const auto cycle_start = clock::now();
 
-        if (cycle_start - last_discovery >= std::chrono::seconds(1)) {
+        if (cycle_start - last_discovery >= std::chrono::milliseconds(500)) {
             last_discovery = cycle_start;
             if (device_manager_.refreshDevices()) {
                 auto devs = device_manager_.getConnectedDevices();
                 nlohmann::json arr = nlohmann::json::array();
-                for (const auto& d : devs) arr.push_back(deviceInfoToJson(d));
+                bool active_still_present = false;
+                for (const auto& d : devs) {
+                    arr.push_back(deviceInfoToJson(d));
+                    if (d.id == active_input_device_id) active_still_present = true;
+                }
                 ipc_server_.emitEvent("device_list_changed", {{"devices", arr}});
 
-                if (had_device && devs.empty()) {
-                    spdlog::warn("All controllers disconnected; releasing owned outputs.");
+                // Per-device disconnect recovery: release owned outputs even if another controller remains plugged in!
+                if (!active_input_device_id.empty() && !active_still_present) {
+                    spdlog::warn("Active controller '{}' disconnected; releasing all owned outputs.", active_input_device_id);
                     mapping_engine_.onDeviceDisconnected();
+                    metrics_.recordDisconnectRecovery();
+                    active_input_device_id.clear();
                 }
-                had_device = !devs.empty();
             }
         }
 
         const auto devices = device_manager_.getConnectedDevices();
         if (!devices.empty()) {
-            // Poll all connected devices; prefer whichever has active input for live preview & mapping.
             std::optional<ControllerState> preview_state;
             std::string preview_device_id;
+            bool active_device_polled = false;
 
             for (const auto& dev : devices) {
                 if (auto state = device_manager_.pollDevice(dev.id)) {
+                    if (dev.id == active_input_device_id) active_device_polled = true;
                     const bool has_activity =
                         state->buttons != 0 ||
                         std::abs(state->left_stick.x) > 0.15f || std::abs(state->left_stick.y) > 0.15f ||
@@ -301,8 +337,37 @@ void CoreEngine::inputLoop(std::stop_token st) {
                 }
             }
 
+            if (!active_input_device_id.empty() && !active_device_polled) {
+                spdlog::warn("Active controller '{}' failed poll (unplugged); releasing owned outputs.", active_input_device_id);
+                mapping_engine_.onDeviceDisconnected();
+                metrics_.recordDisconnectRecovery();
+                active_input_device_id.clear();
+            }
+
             if (preview_state) {
+                active_input_device_id = preview_device_id;
                 mapping_engine_.processFrame(*preview_state);
+
+                if (!pending_profile_switch_id_.empty()) {
+                    std::string target_id = std::move(pending_profile_switch_id_);
+                    pending_profile_switch_id_.clear();
+                    if (auto loaded = profile_store_.loadProfile(target_id)) {
+                        if (mapping_engine_.applyProfile(loaded.value())) {
+                            spdlog::info("Action ProfileSwitch switched to '{}'", loaded.value().name);
+                            std::string game_title;
+                            {
+                                std::scoped_lock lock(game_mutex_);
+                                game_title = active_game_title_;
+                            }
+                            ipc_server_.emitEvent(
+                                "engine_status_changed",
+                                engineStatusToJson(getStatus(), game_title, profile_store_.directory().parent_path().string())
+                            );
+                        }
+                    } else {
+                        spdlog::warn("Action ProfileSwitch target '{}' not found: {}", target_id, loaded.error().message);
+                    }
+                }
 
                 const auto cycle_end = clock::now();
                 const double proc_us = std::chrono::duration<double, std::micro>(cycle_end - cycle_start).count();

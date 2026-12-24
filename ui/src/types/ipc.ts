@@ -118,7 +118,7 @@ export type ActivatorType =
 
 export type MouseButtonId = 'Left' | 'Right' | 'Middle' | 'X1' | 'X2';
 export type ResponseCurveType = 'Linear' | 'Aggressive' | 'Smooth' | 'CustomBezier';
-export type StickOutputMode = 'None' | 'VirtualStick' | 'Mouse';
+export type StickOutputMode = 'None' | 'VirtualStick' | 'Mouse' | 'Keyboard';
 
 export type MappingAction =
   | { type: 'None' }
@@ -155,6 +155,13 @@ export interface StickConfig {
   bezier_y2: number;
   output_mode: StickOutputMode;
   mouse_speed: number;
+  key_up?: string;
+  key_down?: string;
+  key_left?: string;
+  key_right?: string;
+  key_threshold?: number;
+  haptic_feedback?: boolean;
+  haptic_strength?: number;
 }
 
 export interface TriggerConfig {

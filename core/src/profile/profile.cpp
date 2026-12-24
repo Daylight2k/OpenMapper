@@ -45,6 +45,8 @@ std::string toString(ActivatorType t) {
         case ActivatorType::Hold: return "Hold";
         case ActivatorType::LongPress: return "LongPress";
         case ActivatorType::DoublePress: return "DoublePress";
+        case ActivatorType::TriplePress: return "TriplePress";
+        case ActivatorType::Release: return "Release";
         case ActivatorType::Toggle: return "Toggle";
         case ActivatorType::Turbo: return "Turbo";
     }
@@ -56,9 +58,48 @@ std::optional<ActivatorType> activatorTypeFromString(std::string_view s) {
     if (s == "Hold") return ActivatorType::Hold;
     if (s == "LongPress") return ActivatorType::LongPress;
     if (s == "DoublePress") return ActivatorType::DoublePress;
+    if (s == "TriplePress") return ActivatorType::TriplePress;
+    if (s == "Release") return ActivatorType::Release;
     if (s == "Toggle") return ActivatorType::Toggle;
     if (s == "Turbo") return ActivatorType::Turbo;
     return std::nullopt;
+}
+
+std::string toString(VirtualAxisId a) {
+    switch (a) {
+        case VirtualAxisId::LeftStickX: return "LeftStickX";
+        case VirtualAxisId::LeftStickY: return "LeftStickY";
+        case VirtualAxisId::RightStickX: return "RightStickX";
+        case VirtualAxisId::RightStickY: return "RightStickY";
+        case VirtualAxisId::LeftTrigger: return "LeftTrigger";
+        case VirtualAxisId::RightTrigger: return "RightTrigger";
+    }
+    return "LeftStickX";
+}
+
+std::optional<VirtualAxisId> virtualAxisFromString(std::string_view s) {
+    if (s == "LeftStickX") return VirtualAxisId::LeftStickX;
+    if (s == "LeftStickY") return VirtualAxisId::LeftStickY;
+    if (s == "RightStickX") return VirtualAxisId::RightStickX;
+    if (s == "RightStickY") return VirtualAxisId::RightStickY;
+    if (s == "LeftTrigger") return VirtualAxisId::LeftTrigger;
+    if (s == "RightTrigger") return VirtualAxisId::RightTrigger;
+    return std::nullopt;
+}
+
+std::string toString(LayerShiftMode m) {
+    switch (m) {
+        case LayerShiftMode::Hold: return "Hold";
+        case LayerShiftMode::Toggle: return "Toggle";
+        case LayerShiftMode::Persistent: return "Persistent";
+    }
+    return "Hold";
+}
+
+LayerShiftMode layerShiftModeFromString(std::string_view s) {
+    if (s == "Toggle") return LayerShiftMode::Toggle;
+    if (s == "Persistent") return LayerShiftMode::Persistent;
+    return LayerShiftMode::Hold;
 }
 
 std::string toString(MouseButtonId b) {
@@ -85,6 +126,7 @@ std::string toString(StickOutputMode m) {
         case StickOutputMode::None: return "None";
         case StickOutputMode::VirtualStick: return "VirtualStick";
         case StickOutputMode::Mouse: return "Mouse";
+        case StickOutputMode::Keyboard: return "Keyboard";
     }
     return "None";
 }
@@ -92,6 +134,7 @@ std::string toString(StickOutputMode m) {
 StickOutputMode stickOutputModeFromString(std::string_view s) {
     if (s == "VirtualStick") return StickOutputMode::VirtualStick;
     if (s == "Mouse") return StickOutputMode::Mouse;
+    if (s == "Keyboard") return StickOutputMode::Keyboard;
     return StickOutputMode::None;
 }
 
@@ -148,6 +191,13 @@ nlohmann::json stickToJson(const StickMapping& sm) {
         {"bezier_y2", sm.config.bezier_y2},
         {"output_mode", toString(sm.output_mode)},
         {"mouse_speed", sm.mouse_speed},
+        {"key_up", sm.key_up},
+        {"key_down", sm.key_down},
+        {"key_left", sm.key_left},
+        {"key_right", sm.key_right},
+        {"key_threshold", sm.key_threshold},
+        {"haptic_feedback", sm.haptic_feedback},
+        {"haptic_strength", sm.haptic_strength},
     };
 }
 
@@ -167,6 +217,13 @@ StickMapping stickFromJson(const nlohmann::json& j) {
     sm.config.bezier_y2      = j.value("bezier_y2", 0.75f);
     sm.output_mode           = stickOutputModeFromString(j.value("output_mode", std::string("None")));
     sm.mouse_speed           = j.value("mouse_speed", 12.0f);
+    sm.key_up                = j.value("key_up", std::string("W"));
+    sm.key_down              = j.value("key_down", std::string("S"));
+    sm.key_left              = j.value("key_left", std::string("A"));
+    sm.key_right             = j.value("key_right", std::string("D"));
+    sm.key_threshold         = j.value("key_threshold", 0.35f);
+    sm.haptic_feedback       = j.value("haptic_feedback", false);
+    sm.haptic_strength       = std::clamp(j.value("haptic_strength", 0.25f), 0.0f, 1.0f);
     return sm;
 }
 
@@ -178,12 +235,20 @@ nlohmann::json actionToJson(const Action& a) {
             return {{"type", "MouseButton"}, {"button", toString(a.mouse_button)}};
         case ActionType::VirtualButton:
             return {{"type", "VirtualButton"}, {"button", std::string(openmapper::toString(a.virtual_button))}};
+        case ActionType::VirtualAxis:
+            return {
+                {"type", "VirtualAxis"},
+                {"axis", toString(a.virtual_axis)},
+                {"value", a.axis_value}
+            };
         case ActionType::LayerShift:
             return {
                 {"type", "LayerShift"},
                 {"layer_id", a.target_layer_id},
-                {"mode", a.layer_mode == LayerShiftMode::Toggle ? "Toggle" : "Hold"}
+                {"mode", toString(a.layer_mode)}
             };
+        case ActionType::ProfileSwitch:
+            return {{"type", "ProfileSwitch"}, {"profile_id", a.target_profile_id}};
         case ActionType::Macro: {
             nlohmann::json steps = nlohmann::json::array();
             for (const auto& s : a.macro_steps) {
@@ -217,11 +282,19 @@ Result<Action> actionFromJson(const nlohmann::json& j) {
         auto btn = buttonIdFromString(j.value("button", std::string()));
         if (!btn) return Result<Action>::err("INVALID_BUTTON", "Unknown virtual button in action.");
         a.virtual_button = *btn;
+    } else if (type == "VirtualAxis") {
+        a.type = ActionType::VirtualAxis;
+        auto axis = virtualAxisFromString(j.value("axis", std::string("LeftStickX")));
+        if (!axis) return Result<Action>::err("INVALID_AXIS", "Unknown virtual axis in action.");
+        a.virtual_axis = *axis;
+        a.axis_value = std::clamp(j.value("value", 1.0f), -1.0f, 1.0f);
     } else if (type == "LayerShift") {
         a.type = ActionType::LayerShift;
         a.target_layer_id = j.value("layer_id", std::string());
-        a.layer_mode = (j.value("mode", std::string("Hold")) == "Toggle")
-            ? LayerShiftMode::Toggle : LayerShiftMode::Hold;
+        a.layer_mode = layerShiftModeFromString(j.value("mode", std::string("Hold")));
+    } else if (type == "ProfileSwitch") {
+        a.type = ActionType::ProfileSwitch;
+        a.target_profile_id = j.value("profile_id", std::string());
     } else if (type == "Macro") {
         a.type = ActionType::Macro;
         if (j.contains("steps") && j["steps"].is_array()) {
@@ -265,6 +338,8 @@ nlohmann::json toJson(const Profile& p) {
                     {"hold_time_ms", a.hold_time_ms},
                     {"double_press_window_ms", a.double_press_window_ms},
                     {"turbo_interval_ms", a.turbo_interval_ms},
+                    {"priority", a.priority},
+                    {"cancels_lower_priority", a.cancels_lower_priority},
                     {"action", actionToJson(a.action)}
                 });
             }
@@ -377,6 +452,8 @@ Result<Profile> fromJson(const nlohmann::json& j) {
                         ac.hold_time_ms = aj.value("hold_time_ms", 300u);
                         ac.double_press_window_ms = aj.value("double_press_window_ms", 300u);
                         ac.turbo_interval_ms = aj.value("turbo_interval_ms", 80u);
+                        ac.priority = aj.value("priority", 0);
+                        ac.cancels_lower_priority = aj.value("cancels_lower_priority", false);
                         ac.action = std::move(act.value());
                         bm.activators.push_back(std::move(ac));
                     }
@@ -478,6 +555,9 @@ ValidationReport validateProfile(const Profile& p) {
                 }
                 if (a.action.type == ActionType::Key && a.action.key_code.empty()) {
                     addError("Key action missing key code.");
+                }
+                if (a.action.type == ActionType::ProfileSwitch && !isSafeId(a.action.target_profile_id)) {
+                    addError("ProfileSwitch targets invalid profile_id.");
                 }
                 if (a.action.type == ActionType::LayerShift) {
                     if (!layer_ids.contains(a.action.target_layer_id)) {
