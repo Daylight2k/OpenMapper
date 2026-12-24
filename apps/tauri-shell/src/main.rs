@@ -16,6 +16,71 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+const CORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const CORE_FORCE_KILL_WAIT: Duration = Duration::from_secs(2);
+const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000;
+const PROCESS_TERMINATE: u32 = 0x0001;
+const WAIT_OBJECT_0: u32 = 0x0000_0000;
+
+#[link(name = "kernel32")]
+extern "system" {
+    fn OpenProcess(desired_access: u32, inherit_handle: i32, process_id: u32) -> isize;
+    fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
+    fn TerminateProcess(handle: isize, exit_code: u32) -> i32;
+    fn CloseHandle(handle: isize) -> i32;
+}
+
+fn parse_shutdown_ack(resp: &Value) -> Result<u32, String> {
+    let ack = resp
+        .get("shutdown_ack")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    if !ack {
+        return Err("Core Engine did not return shutdown_ack=true.".to_string());
+    }
+    let pid = resp
+        .get("pid")
+        .and_then(Value::as_u64)
+        .and_then(|p| u32::try_from(p).ok())
+        .filter(|&p| p > 0)
+        .ok_or_else(|| "Core Engine shutdown ACK missing valid pid.".to_string())?;
+    Ok(pid)
+}
+
+fn wait_for_pid_exit(pid: u32, timeout: Duration) -> bool {
+    let handle = unsafe { OpenProcess(PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle == 0 {
+        // Process has already exited (or cannot be opened because it no longer exists).
+        return true;
+    }
+    let ms = timeout.as_millis().min(u32::MAX as u128) as u32;
+    let res = unsafe { WaitForSingleObject(handle, ms) };
+    unsafe { CloseHandle(handle) };
+    res == WAIT_OBJECT_0
+}
+
+fn force_terminate_pid_and_wait(pid: u32, wait_timeout: Duration) -> bool {
+    let handle = unsafe { OpenProcess(PROCESS_TERMINATE | PROCESS_SYNCHRONIZE, 0, pid) };
+    if handle == 0 {
+        return true;
+    }
+    let _ = unsafe { TerminateProcess(handle, 1) };
+    let ms = wait_timeout.as_millis().min(u32::MAX as u128) as u32;
+    let res = unsafe { WaitForSingleObject(handle, ms) };
+    unsafe { CloseHandle(handle) };
+    res == WAIT_OBJECT_0
+}
+
+fn wait_for_pipe_closed(timeout: Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < timeout {
+        if !NamedPipeClient::is_pipe_available() {
+            return true;
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    !NamedPipeClient::is_pipe_available()
+}
 
 struct AppState {
     ipc: Arc<NamedPipeClient>,
@@ -117,35 +182,119 @@ fn locate_core_binary() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-fn stop_core_gracefully(app: &AppHandle) -> Result<(), String> {
-    if let Some(st) = app.try_state::<AppState>() {
-        // 1. Tell Core Engine to release all owned keys/mouse outputs immediately
-        let _ = st.ipc.send_command("emergency_stop", json!({}));
+fn stop_core_gracefully(app: &AppHandle, timeout: Duration) -> Result<(), String> {
+    let Some(st) = app.try_state::<AppState>() else {
+        return Ok(());
+    };
 
-        // 2. Terminate managed core child and wait up to 5 seconds for real process exit
-        if let Ok(mut guard) = st.core_child.lock() {
-            if let Some(mut c) = guard.take() {
-                let _ = c.kill();
-                let start = std::time::Instant::now();
-                loop {
-                    match c.try_wait() {
-                        Ok(Some(_)) => break,
-                        Ok(None) if start.elapsed() < Duration::from_secs(5) => {
-                            std::thread::sleep(Duration::from_millis(50));
-                        }
-                        _ => {
-                            return Err("Core Engine did not exit cleanly within shutdown timeout.".to_string());
-                        }
-                    }
+    let has_managed_child = st
+        .core_child
+        .lock()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+
+    // If no managed child and no Core pipe listening, Core is already stopped.
+    if !has_managed_child && !NamedPipeClient::is_pipe_available() {
+        return Ok(());
+    }
+
+    // 1. Send dedicated graceful `shutdown` IPC command and require explicit ACK.
+    let ack_pid = match st.ipc.send_command("shutdown", json!({})) {
+        Ok(resp) => {
+            let pid = parse_shutdown_ack(&resp)?;
+            st.ipc.disconnect();
+            Some(pid)
+        }
+        Err(err) => {
+            st.ipc.disconnect();
+            // If Core pipe disappeared concurrently, verify managed child below.
+            if NamedPipeClient::is_pipe_available() {
+                // Fallback: try to fetch PID via status or fail safely if unresponsive.
+                let fallback_pid = st
+                    .ipc
+                    .send_command("get_engine_status", json!({}))
+                    .ok()
+                    .and_then(|v| v.get("pid").and_then(Value::as_u64))
+                    .and_then(|p| u32::try_from(p).ok());
+                st.ipc.disconnect();
+                if fallback_pid.is_none() && !has_managed_child {
+                    return Err(format!(
+                        "Core Engine did not acknowledge graceful shutdown ({err}); refusing to continue."
+                    ));
                 }
+                fallback_pid
+            } else {
+                None
+            }
+        }
+    };
+
+    // 2. Wait for actual Core process termination (both managed and independent cases).
+    if let Ok(mut guard) = st.core_child.lock() {
+        if let Some(mut child) = guard.take() {
+            let start = std::time::Instant::now();
+            let mut exited = false;
+            while start.elapsed() < timeout {
+                match child.try_wait() {
+                    Ok(Some(_)) => {
+                        exited = true;
+                        break;
+                    }
+                    Ok(None) => std::thread::sleep(Duration::from_millis(50)),
+                    Err(_) => break,
+                }
+            }
+
+            // Last-resort fallback ONLY after graceful timeout expires.
+            if !exited {
+                let _ = child.kill();
+                let kill_start = std::time::Instant::now();
+                while kill_start.elapsed() < CORE_FORCE_KILL_WAIT {
+                    if let Ok(Some(_)) = child.try_wait() {
+                        exited = true;
+                        break;
+                    }
+                    std::thread::sleep(Duration::from_millis(50));
+                }
+            }
+
+            if !exited {
+                // Put child handle back so we don't leak tracking; report failure.
+                *guard = Some(child);
+                return Err(
+                    "Core Engine failed to terminate even after graceful timeout and fallback kill."
+                        .to_string(),
+                );
             }
         }
     }
+
+    // 3. Independent Core process case (core_child was None): wait on OS process handle by PID.
+    if !has_managed_child {
+        if let Some(pid) = ack_pid {
+            let mut exited = wait_for_pid_exit(pid, timeout);
+            if !exited {
+                // Last-resort fallback ONLY after timeout.
+                exited = force_terminate_pid_and_wait(pid, CORE_FORCE_KILL_WAIT);
+            }
+            if !exited {
+                return Err(format!(
+                    "Independent Core Engine (PID {pid}) could not be confirmed terminated."
+                ));
+            }
+        }
+    }
+
+    // 4. Final confirmation: IPC pipe must no longer be accepting connections.
+    if !wait_for_pipe_closed(Duration::from_secs(2)) {
+        return Err("Core Engine IPC pipe is still active; Core shutdown could not be confirmed.".to_string());
+    }
+
     Ok(())
 }
 
 fn stop_core_and_exit(app: &AppHandle) {
-    let _ = stop_core_gracefully(app);
+    let _ = stop_core_gracefully(app, CORE_SHUTDOWN_TIMEOUT);
     app.exit(0);
 }
 
@@ -243,8 +392,9 @@ fn install_verified_update(
     let (installer_path, session_dir, expected_version) =
         state.updater.prepare_verified_install(&session_id)?;
 
-    // 2. Gracefully stop Core Engine and wait for actual process termination (handshake)
-    stop_core_gracefully(&app)?;
+    // 2. Gracefully shut down Core Engine (IPC shutdown ACK + confirmed process termination).
+    // If Core shutdown cannot be confirmed, do NOT start the installer.
+    stop_core_gracefully(&app, CORE_SHUTDOWN_TIMEOUT)?;
 
     // 3. Launch detached helper waiting on our PID via Wait-Process (zero fixed-sleep race)
     state
@@ -358,4 +508,30 @@ fn main() {
         })
         .run(tauri::generate_context!())
         .expect("error while running OpenMapper desktop shell");
+}
+
+#[cfg(test)]
+mod shutdown_tests {
+    use super::*;
+
+    #[test]
+    fn parse_shutdown_ack_validates_ack_and_pid() {
+        let valid = json!({
+            "shutdown_ack": true,
+            "pid": 12345,
+            "outputs_released": true,
+            "loops_stopped": true,
+            "resources_released": true
+        });
+        assert_eq!(parse_shutdown_ack(&valid).unwrap(), 12345);
+
+        let false_ack = json!({ "shutdown_ack": false, "pid": 12345 });
+        assert!(parse_shutdown_ack(&false_ack).is_err());
+
+        let missing_pid = json!({ "shutdown_ack": true });
+        assert!(parse_shutdown_ack(&missing_pid).is_err());
+
+        let zero_pid = json!({ "shutdown_ack": true, "pid": 0 });
+        assert!(parse_shutdown_ack(&zero_pid).is_err());
+    }
 }

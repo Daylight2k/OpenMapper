@@ -77,4 +77,15 @@ Result<void> DeviceManager::setRumble(const std::string& device_id, float left_m
     return adapter->setRumble(device_id, left_motor, right_motor);
 }
 
+void DeviceManager::closeAll() {
+    {
+        std::scoped_lock lock(mutex_);
+        devices_.clear();
+        device_to_adapter_.clear();
+    }
+    for (auto& adapter : adapters_) {
+        adapter->closeAll();
+    }
+}
+
 } // namespace openmapper::device

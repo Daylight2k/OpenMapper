@@ -92,7 +92,9 @@ int main(int argc, char* argv[]) {
     spdlog::set_level(spdlog::level::info);
     spdlog::info("OpenMapper 2.0 Core Engine Host starting (PID={})", GetCurrentProcessId());
 
-    openmapper::engine::CoreEngine engine(defaultProfileDir());
+    openmapper::engine::CoreEngine engine(defaultProfileDir(), []() {
+        g_shutdown_requested.store(true, std::memory_order_release);
+    });
     engine.start();
 
     while (!g_shutdown_requested.load(std::memory_order_acquire)) {

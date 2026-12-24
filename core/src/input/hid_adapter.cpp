@@ -262,4 +262,9 @@ Result<void> HidAdapter::setRumble(const std::string& /*device_id*/, float /*lef
     return Result<void>::err("NOT_IMPLEMENTED", "HID output reports require verified per-device USB/BT checksum framing.");
 }
 
+void HidAdapter::closeAll() {
+    std::scoped_lock lock(mutex_);
+    open_devices_.clear(); // Destructors close all Win32 HID handles cleanly
+}
+
 } // namespace openmapper::input

@@ -122,10 +122,20 @@ impl NamedPipeClient {
         });
     }
 
+    pub fn disconnect(&self) {
+        if let Ok(mut guard) = self.pipe.lock() {
+            *guard = None;
+        }
+    }
+
+    pub fn is_pipe_available() -> bool {
+        OpenOptions::new().read(true).write(true).open(PIPE_NAME).is_ok()
+    }
+
     pub fn wait_for_pipe(timeout: Duration) -> bool {
         let start = std::time::Instant::now();
         while start.elapsed() < timeout {
-            if OpenOptions::new().read(true).write(true).open(PIPE_NAME).is_ok() {
+            if Self::is_pipe_available() {
                 return true;
             }
             std::thread::sleep(Duration::from_millis(100));

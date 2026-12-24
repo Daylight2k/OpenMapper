@@ -2,6 +2,12 @@
 #include "openmapper/input/hid_adapter.hpp"
 #include "openmapper/input/xinput_adapter.hpp"
 
+#define WIN32_LEAN_AND_MEAN
+#include <Windows.h>
+#ifdef DeviceCapabilities
+#undef DeviceCapabilities
+#endif
+
 #include <spdlog/spdlog.h>
 
 #include <chrono>
@@ -79,6 +85,7 @@ nlohmann::json controllerStateToJson(const std::string& device_id, const Control
 nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& active_game_title, const std::string& data_dir) {
     return {
         {"running", st.running},
+        {"pid", static_cast<uint32_t>(GetCurrentProcessId())},
         {"remapping_enabled", st.remapping_enabled},
         {"live_preview_enabled", st.live_preview_enabled},
         {"active_profile_id", st.active_profile_id},
@@ -102,8 +109,9 @@ nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& act
 
 } // namespace
 
-CoreEngine::CoreEngine(std::filesystem::path profile_dir)
-    : virtual_backend_(std::make_unique<virtual_device::NullVirtualControllerBackend>()),
+CoreEngine::CoreEngine(std::filesystem::path profile_dir, std::function<void()> on_shutdown_requested)
+    : on_shutdown_requested_(std::move(on_shutdown_requested)),
+      virtual_backend_(std::make_unique<virtual_device::NullVirtualControllerBackend>()),
       profile_store_(profile_dir),
       game_library_(profile_dir.parent_path() / "games.json"),
       foreground_monitor_([this](const game_monitor::ForegroundWindowInfo& info) {
@@ -142,16 +150,29 @@ void CoreEngine::start() {
     input_thread_ = std::jthread([this](std::stop_token st) { inputLoop(st); });
 }
 
-void CoreEngine::stop() {
-    if (!running_.exchange(false)) return;
-    spdlog::info("Stopping OpenMapper 2.0 Core Engine...");
+void CoreEngine::stopLoopsAndReleaseResources() {
+    // 1. Stop accepting new mapping ops and release all owned keyboard/mouse outputs
+    mapping_engine_.emergencyStop();
+    // 2. Stop Win32 SetWinEventHook foreground monitor
     foreground_monitor_.stop();
+    // 3. Stop input/output hot loop thread
     input_thread_.request_stop();
     if (input_thread_.joinable()) {
         input_thread_.join();
     }
+    // 4. Close all open HID device handles
+    device_manager_.closeAll();
+}
+
+void CoreEngine::stop() {
+    if (!running_.exchange(false)) {
+        stopLoopsAndReleaseResources();
+        ipc_server_.stop();
+        return;
+    }
+    spdlog::info("Stopping OpenMapper Core Engine...");
+    stopLoopsAndReleaseResources();
     ipc_server_.stop();
-    mapping_engine_.emergencyStop();
 }
 
 EngineStatus CoreEngine::getStatus() const {
@@ -310,6 +331,27 @@ nlohmann::json CoreEngine::handleIpcCommand(const std::string& command, const nl
     };
 
     const std::string data_dir = profile_store_.directory().parent_path().string();
+
+    if (command == "shutdown") {
+        spdlog::info("Graceful shutdown IPC command received; stopping loops and releasing resources...");
+        shutting_down_.store(true, std::memory_order_release);
+        running_.store(false, std::memory_order_release);
+        stopLoopsAndReleaseResources();
+        if (on_shutdown_requested_) {
+            on_shutdown_requested_();
+        }
+        return {
+            {"shutdown_ack", true},
+            {"pid", static_cast<uint32_t>(GetCurrentProcessId())},
+            {"outputs_released", true},
+            {"loops_stopped", true},
+            {"resources_released", true}
+        };
+    }
+
+    if (shutting_down_.load(std::memory_order_acquire)) {
+        return {{"__error", "Core Engine is shutting down."}};
+    }
 
     if (command == "get_engine_status") {
         return engineStatusToJson(getStatus(), currentGameTitle(), data_dir);

@@ -1,7 +1,10 @@
 #include <gtest/gtest.h>
 
+#include "openmapper/engine/core_engine.hpp"
 #include "openmapper/remap/mapping_engine.hpp"
 
+#include <atomic>
+#include <filesystem>
 #include <unordered_set>
 
 using namespace openmapper;
@@ -104,4 +107,32 @@ TEST(MappingEngineTest, DisconnectAndEmergencyStopReleaseAllOwned) {
     // Subsequent frames must be ignored while stopped
     engine.processFrame(frame);
     EXPECT_EQ(sink.ownedOutputCount(), 0u);
+}
+
+TEST(CoreEngineShutdownTest, ShutdownIpcReturnsAckReleasesResourcesAndRejectsFurtherOps) {
+    const auto tmp_dir = std::filesystem::temp_directory_path() / "openmapper_shutdown_test_profiles";
+    std::error_code ec;
+    std::filesystem::remove_all(tmp_dir, ec);
+
+    std::atomic<bool> callback_fired{false};
+    openmapper::engine::CoreEngine core(tmp_dir, [&]() {
+        callback_fired.store(true);
+    });
+
+    const auto status_before = core.handleIpcCommand("get_engine_status", nlohmann::json::object());
+    EXPECT_GT(status_before.value("pid", 0u), 0u);
+
+    const auto ack = core.handleIpcCommand("shutdown", nlohmann::json::object());
+    EXPECT_TRUE(ack.value("shutdown_ack", false));
+    EXPECT_TRUE(ack.value("outputs_released", false));
+    EXPECT_TRUE(ack.value("loops_stopped", false));
+    EXPECT_TRUE(ack.value("resources_released", false));
+    EXPECT_GT(ack.value("pid", 0u), 0u);
+    EXPECT_TRUE(callback_fired.load());
+
+    // Subsequent commands after shutdown must be rejected
+    const auto after = core.handleIpcCommand("apply_profile", nlohmann::json::object());
+    EXPECT_TRUE(after.contains("__error"));
+
+    std::filesystem::remove_all(tmp_dir, ec);
 }

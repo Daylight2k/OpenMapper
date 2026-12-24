@@ -13,6 +13,7 @@
 
 #include <atomic>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -22,11 +23,17 @@ namespace openmapper::engine {
 
 class CoreEngine {
 public:
-    explicit CoreEngine(std::filesystem::path profile_dir);
+    explicit CoreEngine(
+        std::filesystem::path profile_dir,
+        std::function<void()> on_shutdown_requested = nullptr
+    );
     ~CoreEngine();
 
     void start();
     void stop();
+
+    // Direct IPC command entrypoint (also usable in unit tests without Named Pipes).
+    nlohmann::json handleIpcCommand(const std::string& command, const nlohmann::json& payload);
 
     EngineStatus getStatus() const;
     device::DeviceManager& deviceManager() noexcept { return device_manager_; }
@@ -34,7 +41,9 @@ public:
 private:
     void inputLoop(std::stop_token st);
     void onForegroundWindowChanged(const game_monitor::ForegroundWindowInfo& info);
-    nlohmann::json handleIpcCommand(const std::string& command, const nlohmann::json& payload);
+    void stopLoopsAndReleaseResources();
+
+    std::function<void()> on_shutdown_requested_;
 
     device::DeviceManager device_manager_;
     output::KeyboardMouseOutput kb_mouse_output_;
@@ -50,6 +59,7 @@ private:
     ipc::NamedPipeServer ipc_server_;
 
     std::atomic<bool> running_{false};
+    std::atomic<bool> shutting_down_{false};
     std::atomic<bool> live_preview_{false};
     std::jthread input_thread_;
 };
