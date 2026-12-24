@@ -160,6 +160,10 @@ const TRANSLATIONS: Record<LanguageCode, Record<string, string>> = {
     'mapping.actTriple': 'Triple Click',
     'mapping.keyAction': 'Keyboard Key',
     'mapping.mouseAction': 'Mouse Button',
+    'mapping.unmapped': 'Unmapped',
+    'mapping.modeBasic': 'Basic (1 Click)',
+    'mapping.modeMulti': 'Multi-Action',
+    'mapping.pressAnyKey': 'Press any key...',
     // Game Library
     'games.title': 'Game Library',
     'games.subtitle': 'Scan Steam & Epic Games or browse a game executable (.exe). Cover art (3:4) is resolved automatically from your game folder.',
@@ -347,6 +351,10 @@ const TRANSLATIONS: Record<LanguageCode, Record<string, string>> = {
     'mapping.actTriple': 'Triple Click — Nhấn ba lần nhanh',
     'mapping.keyAction': 'Phím bàn phím',
     'mapping.mouseAction': 'Nút chuột',
+    'mapping.unmapped': 'Chưa gán',
+    'mapping.modeBasic': 'Cơ bản (1 Click)',
+    'mapping.modeMulti': 'Nhiều hành động',
+    'mapping.pressAnyKey': 'Bấm phím bất kỳ...',
     // Game Library
     'games.title': 'Thư viện Game',
     'games.subtitle': 'Quét game từ Steam & Epic hoặc chọn trực tiếp file .exe. Ảnh bìa (3:4) tự động tìm từ thư mục game.',

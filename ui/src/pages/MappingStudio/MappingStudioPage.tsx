@@ -65,6 +65,7 @@ export const MappingStudioPage: React.FC = () => {
   const [shareModalOpen, setShareModalOpen] = useState(false);
   const [capturingIndex, setCapturingIndex] = useState<number | null>(null);
   const [expandedAdvanced, setExpandedAdvanced] = useState<Record<number, boolean>>({});
+  const [multiActionButtons, setMultiActionButtons] = useState<Record<string, boolean>>({});
   const [hapticEnabled, setHapticEnabled] = useState(true);
 
   const isAppliedInEngine = engineStatus?.active_profile_id === editingProfile.id;
@@ -107,6 +108,32 @@ export const MappingStudioPage: React.FC = () => {
   const currentMapping = mainLayer.mappings.find((m) => m.input === selectedButton);
   const currentActivators = currentMapping?.activators ?? [];
   const isSelectedPressed = selectedButton ? pressedButtons.has(selectedButton) : false;
+
+  // Auto-open Multi-Action mode if this button already uses > 1 activator or a non-Click activator.
+  const hasAdvancedOnSelected =
+    currentActivators.length > 1 ||
+    (currentActivators.length === 1 && currentActivators[0].trigger_type !== 'SinglePress');
+  const isMultiMode = selectedButton
+    ? Boolean(multiActionButtons[selectedButton] || hasAdvancedOnSelected)
+    : false;
+  const primaryClickAct = currentActivators.find((a) => a.trigger_type === 'SinglePress') ?? currentActivators[0];
+
+  const setBasicClickAction = (action: ActivatorConfig['action'] | null) => {
+    if (!action || action.type === 'None') {
+      updateButtonActivators(() => []);
+      return;
+    }
+    updateButtonActivators(() => [
+      {
+        trigger_type: 'SinglePress',
+        hold_time_ms: 500,
+        double_press_window_ms: 250,
+        turbo_interval_ms: 80,
+        click_pulse_ms: primaryClickAct?.click_pulse_ms ?? 35,
+        action,
+      },
+    ]);
+  };
 
   const activatorLabel = (type: ActivatorType) => {
     switch (type) {
@@ -403,22 +430,129 @@ export const MappingStudioPage: React.FC = () => {
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {selectedButton && (
             <>
-              {/* Multi-Action Activator Header + Add Action Button */}
-              <div className="flex items-center justify-between">
-                <span className="text-xs font-semibold text-slate-200">
-                  Actions ({currentActivators.length}/{ADVANCED_ACTIVATORS.length})
-                </span>
-                {currentActivators.length < ADVANCED_ACTIVATORS.length && (
-                  <button
-                    type="button"
-                    onClick={addActivatorToSelected}
-                    className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
-                  >
-                    <Plus className="h-3 w-3" />
-                    {t('mapping.addAction')}
-                  </button>
-                )}
+              {/* Basic (1 Click) vs Multi-Action Mode Toggle */}
+              <div className="grid grid-cols-2 rounded-lg border border-slate-800 bg-[#090d16] p-0.5 text-[11px]">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMultiActionButtons((prev) => ({ ...prev, [selectedButton]: false }));
+                    if (hasAdvancedOnSelected && primaryClickAct) {
+                      setBasicClickAction(primaryClickAct.action);
+                    }
+                  }}
+                  className={`rounded-md px-2 py-1.5 font-semibold transition-colors ${
+                    !isMultiMode
+                      ? 'bg-cyan-500/20 text-cyan-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {t('mapping.modeBasic')}
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setMultiActionButtons((prev) => ({ ...prev, [selectedButton]: true }))
+                  }
+                  className={`rounded-md px-2 py-1.5 font-semibold transition-colors ${
+                    isMultiMode
+                      ? 'bg-cyan-500/20 text-cyan-200'
+                      : 'text-slate-400 hover:text-slate-200'
+                  }`}
+                >
+                  {t('mapping.modeMulti')}
+                </button>
               </div>
+
+              {!isMultiMode ? (
+                /* Simple 1-Click Mode (Default) */
+                <div className="space-y-3 rounded-xl border border-slate-800 bg-[#0f1420] p-3">
+                  <select
+                    value={primaryClickAct?.action.type ?? 'None'}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === 'None') setBasicClickAction(null);
+                      else if (v === 'Key') setBasicClickAction({ type: 'Key', code: 'Space' });
+                      else if (v === 'MouseButton') setBasicClickAction({ type: 'MouseButton', button: 'Left' });
+                    }}
+                    className="w-full rounded-lg border border-slate-700/80 bg-[#121824] px-3 py-2 text-xs font-medium text-slate-100 focus:border-cyan-500 focus:outline-none"
+                  >
+                    <option value="None">{t('mapping.unmapped')}</option>
+                    <option value="Key">{t('mapping.keyAction')}</option>
+                    <option value="MouseButton">{t('mapping.mouseAction')}</option>
+                  </select>
+
+                  {primaryClickAct?.action.type === 'Key' && (
+                    <div className="flex items-center gap-1.5">
+                      <input
+                        readOnly
+                        value={capturingIndex === 0 ? t('mapping.pressAnyKey') : primaryClickAct.action.code}
+                        onFocus={() => setCapturingIndex(0)}
+                        onBlur={() => setCapturingIndex(null)}
+                        onKeyDown={(e) => {
+                          e.preventDefault();
+                          const mapped = browserKeyToOpenMapperKey(e);
+                          if (mapped) {
+                            setBasicClickAction({ type: 'Key', code: mapped });
+                            setCapturingIndex(null);
+                          }
+                        }}
+                        className={`flex-1 cursor-pointer rounded-lg border px-3 py-2 font-mono text-xs font-semibold focus:outline-none ${
+                          capturingIndex === 0
+                            ? 'border-cyan-400 bg-cyan-500/10 text-cyan-300'
+                            : 'border-slate-700/80 bg-[#121824] text-white'
+                        }`}
+                      />
+                      <select
+                        value={KEY_OPTIONS.includes(primaryClickAct.action.code) ? primaryClickAct.action.code : ''}
+                        onChange={(e) =>
+                          e.target.value && setBasicClickAction({ type: 'Key', code: e.target.value })
+                        }
+                        className="w-16 rounded-lg border border-slate-800 bg-[#0d121c] px-1.5 py-2 text-[11px] text-slate-400"
+                      >
+                        <option value="">...</option>
+                        {KEY_OPTIONS.map((k) => (
+                          <option key={k} value={k}>
+                            {k}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  )}
+
+                  {primaryClickAct?.action.type === 'MouseButton' && (
+                    <select
+                      value={primaryClickAct.action.button}
+                      onChange={(e) =>
+                        setBasicClickAction({ type: 'MouseButton', button: e.target.value as MouseButtonId })
+                      }
+                      className="w-full rounded-lg border border-slate-700/80 bg-[#121824] px-3 py-2 text-xs text-slate-100"
+                    >
+                      {MOUSE_BUTTONS.map((mb) => (
+                        <option key={mb} value={mb}>
+                          Mouse ({mb})
+                        </option>
+                      ))}
+                    </select>
+                  )}
+                </div>
+              ) : (
+                <>
+                  {/* Multi-Action Activator Header + Add Action Button */}
+                  <div className="flex items-center justify-between">
+                    <span className="text-xs font-semibold text-slate-200">
+                      Actions ({currentActivators.length}/{ADVANCED_ACTIVATORS.length})
+                    </span>
+                    {currentActivators.length < ADVANCED_ACTIVATORS.length && (
+                      <button
+                        type="button"
+                        onClick={addActivatorToSelected}
+                        className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
+                      >
+                        <Plus className="h-3 w-3" />
+                        {t('mapping.addAction')}
+                      </button>
+                    )}
+                  </div>
 
               {currentActivators.length === 0 ? (
                 <div className="rounded-xl border border-dashed border-slate-800 bg-[#0f1420] p-3.5 text-center text-[11px] text-slate-400">
@@ -627,6 +761,8 @@ export const MappingStudioPage: React.FC = () => {
                     );
                   })}
                 </div>
+              )}
+                </>
               )}
 
               {/* Mini Response Curve & Haptic Row */}
