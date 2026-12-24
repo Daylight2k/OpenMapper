@@ -18,8 +18,8 @@ struct SwitchDecision {
 };
 
 // Debounced, flap-resistant auto-switch coordinator for M6 Game Detection.
-// Prevents rapid profile thrashing across Alt+Tab, splash screens, and launcher overlays,
-// resolves priority conflicts deterministically, and restores default profile on game exit.
+// Transactional: active_profile_id_ is ONLY updated when confirmApplied() is called after
+// ProfileStore::loadProfile() + MappingEngine::applyProfile() actually succeed.
 class AutoSwitchCoordinator {
 public:
     explicit AutoSwitchCoordinator(uint64_t debounce_ms = 400);
@@ -37,13 +37,18 @@ public:
     // Explicitly handle process termination of the currently active game executable.
     std::optional<SwitchDecision> onProcessExited(std::string_view executable_name);
 
+    // Commit coordinator state ONLY after the target profile was loaded & applied successfully.
+    void confirmApplied(const SwitchDecision& decision);
+
     void setDefaultProfileId(std::string id) { default_profile_id_ = std::move(id); }
+    void setDebounceMs(uint64_t ms) noexcept { debounce_ms_ = ms; }
     const std::string& activeProfileId() const noexcept { return active_profile_id_; }
     const std::string& activeGameExe() const noexcept { return active_game_exe_; }
     void setActiveProfileId(std::string id) { active_profile_id_ = std::move(id); }
+    void clearPending() noexcept { has_pending_ = false; }
 
 private:
-    std::optional<SwitchDecision> evaluateTarget(std::string_view exe_path, const GameLibrary& library);
+    std::optional<SwitchDecision> evaluateTarget(std::string_view exe_path, const GameLibrary& library) const;
 
     uint64_t debounce_ms_ = 400;
     std::string default_profile_id_ = "desktop-default";

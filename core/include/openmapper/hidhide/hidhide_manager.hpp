@@ -10,6 +10,12 @@
 
 namespace openmapper::hidhide {
 
+enum class DriverPresence : uint8_t {
+    NotInstalled = 0, // Driver device node does not exist (ERROR_FILE_NOT_FOUND / ERROR_PATH_NOT_FOUND)
+    Present,          // Driver opened successfully
+    Inaccessible      // Driver exists or open failed transiently (e.g. ERROR_ACCESS_DENIED / busy)
+};
+
 // Abstraction over the Win32 \\.\HidHide DeviceIoControl driver interface.
 // Production uses Win32HidHideDriverClient; unit tests inject a mock client.
 class IHidHideDriverClient {
@@ -17,6 +23,9 @@ public:
     virtual ~IHidHideDriverClient() = default;
 
     virtual bool isDriverPresent() const noexcept = 0;
+    virtual DriverPresence driverPresence() const noexcept {
+        return isDriverPresent() ? DriverPresence::Present : DriverPresence::NotInstalled;
+    }
     virtual Result<std::vector<std::wstring>> getWhitelist() const = 0;
     virtual Result<void> setWhitelist(const std::vector<std::wstring>& entries) = 0;
     virtual Result<std::vector<std::wstring>> getBlacklist() const = 0;

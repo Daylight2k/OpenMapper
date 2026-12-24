@@ -303,3 +303,42 @@ TEST(M2VirtualXbox360Test, HidHideRecoverPreservesManifestWhenDriverWriteFails) 
 
     std::filesystem::remove(tmp, ec);
 }
+
+TEST(M2VirtualXbox360Test, HidHideRecoverPreservesManifestWhenDriverIsInaccessible) {
+    class InaccessibleDriver final : public hidhide::IHidHideDriverClient {
+    public:
+        bool isDriverPresent() const noexcept override { return presence == hidhide::DriverPresence::Present; }
+        hidhide::DriverPresence driverPresence() const noexcept override { return presence; }
+        Result<std::vector<std::wstring>> getWhitelist() const override { return Result<std::vector<std::wstring>>::ok(wl); }
+        Result<void> setWhitelist(const std::vector<std::wstring>& e) override { wl = e; return Result<void>::ok(); }
+        Result<std::vector<std::wstring>> getBlacklist() const override { return Result<std::vector<std::wstring>>::ok(bl); }
+        Result<void> setBlacklist(const std::vector<std::wstring>& e) override { bl = e; return Result<void>::ok(); }
+        Result<bool> getActive() const override { return Result<bool>::ok(active); }
+        Result<void> setActive(bool a) override { active = a; return Result<void>::ok(); }
+        Result<std::wstring> currentProcessNtPath() const override {
+            return Result<std::wstring>::ok(L"\\Device\\HarddiskVolume3\\OpenMapper\\openmapper-core.exe");
+        }
+
+        hidhide::DriverPresence presence = hidhide::DriverPresence::Present;
+        std::vector<std::wstring> wl;
+        std::vector<std::wstring> bl;
+        bool active = false;
+    };
+
+    const auto tmp = std::filesystem::temp_directory_path() / "openmapper_test_hidhide_inaccessible.json";
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+
+    auto mock = std::make_unique<InaccessibleDriver>();
+    auto* raw = mock.get();
+    hidhide::HidHideManager hh(tmp, std::move(mock));
+
+    ASSERT_TRUE(hh.hideDevice("HID\\VID_054C&PID_0CE6\\INACCESSIBLE_TEST", true).hasValue());
+
+    // Driver becomes transiently inaccessible (e.g. ERROR_ACCESS_DENIED) -> MUST NOT wipe manifest!
+    raw->presence = hidhide::DriverPresence::Inaccessible;
+    EXPECT_EQ(hh.recoverAllOwned(), 0u);
+    EXPECT_EQ(hh.status().owned_hidden_devices.size(), 1u);
+
+    std::filesystem::remove(tmp, ec);
+}

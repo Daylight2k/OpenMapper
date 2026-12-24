@@ -66,6 +66,7 @@ if(OPENMAPPER_BUILD_TESTS)
         tests/test_m4_controller_compatibility.cpp
         tests/test_m5_analog_sensors.cpp
         tests/test_m6_profile_automation.cpp
+        tests/test_advanced_button_mapping.cpp
     )
 
     target_link_libraries(openmapper_tests

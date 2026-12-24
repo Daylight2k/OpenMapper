@@ -30,6 +30,14 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
     compiled->layers.reserve(raw->layers.size());
 
     size_t state_cursor = 0;
+    size_t group_state_cursor = 0;
+    auto isGroupType = [](profile::ActivatorType t) noexcept {
+        return t == profile::ActivatorType::SinglePress ||
+               t == profile::ActivatorType::Hold ||
+               t == profile::ActivatorType::DoublePress ||
+               t == profile::ActivatorType::TriplePress;
+    };
+
     for (const auto& layer : raw->layers) {
         CompiledLayer cl{};
         cl.id = layer.id;
@@ -51,11 +59,51 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
         cl.touchpad = layer.touchpad;
 
         for (const auto& m : layer.mappings) {
+            // Check if this button uses explicit M3 priority-cancellation mode vs Advanced Button Mapping group
+            bool uses_explicit_cancel = false;
+            bool has_any_group_type = false;
+            for (const auto& a : m.activators) {
+                if (a.cancels_lower_priority) uses_explicit_cancel = true;
+                if (isGroupType(a.trigger_type)) has_any_group_type = true;
+            }
+
+            size_t layer_group_idx = kNoGroup;
+            if (!uses_explicit_cancel && has_any_group_type && cl.button_groups.size() < 32) {
+                CompiledButtonGroup bg{};
+                bg.input = m.input;
+                bg.state_index = group_state_cursor++;
+                for (const auto& a : m.activators) {
+                    switch (a.trigger_type) {
+                        case profile::ActivatorType::SinglePress:
+                            bg.config.has_click = true;
+                            bg.config.click_pulse_ms = a.click_pulse_ms;
+                            break;
+                        case profile::ActivatorType::Hold:
+                            bg.config.has_hold = true;
+                            bg.config.hold_time_ms = a.hold_time_ms;
+                            break;
+                        case profile::ActivatorType::DoublePress:
+                            bg.config.has_double = true;
+                            bg.config.double_interval_ms = a.double_press_window_ms;
+                            break;
+                        case profile::ActivatorType::TriplePress:
+                            bg.config.has_triple = true;
+                            bg.config.triple_interval_ms = a.double_press_window_ms;
+                            break;
+                        default:
+                            break;
+                    }
+                }
+                layer_group_idx = cl.button_groups.size();
+                cl.button_groups.push_back(bg);
+            }
+
             for (const auto& a : m.activators) {
                 CompiledActivator ca{};
                 ca.input = m.input;
                 ca.config = a;
                 ca.state_index = state_cursor++;
+                ca.group_index = (layer_group_idx != kNoGroup && isGroupType(a.trigger_type)) ? layer_group_idx : kNoGroup;
                 if (a.action.type == profile::ActionType::Key) {
                     if (auto vk = output::keyNameToVirtualKey(a.action.key_code)) {
                         ca.resolved_vk = *vk;
@@ -72,6 +120,7 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
         compiled->layers.push_back(std::move(cl));
     }
     compiled->total_activator_states = state_cursor;
+    compiled->total_group_states = group_state_cursor;
 
     {
         std::scoped_lock lock(profile_mutex_);
@@ -95,6 +144,7 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
             }
         }
         activator_states_.assign(compiled->total_activator_states, activator::ActivatorRuntimeState{});
+        group_states_.assign(compiled->total_group_states, activator::ButtonGroupRuntimeState{});
         layer_manager_.reset(raw->default_layer_id);
         last_seen_snapshot_ = compiled.get();
         mouse_frac_x_ = 0.0f;
@@ -167,6 +217,7 @@ void MappingEngine::resetRuntimeStateLocked() {
     output_.releaseAllOwned();
     if (virtual_manager_) virtual_manager_->resetToNeutral();
     std::fill(activator_states_.begin(), activator_states_.end(), activator::ActivatorRuntimeState{});
+    for (auto& gs : group_states_) gs.reset();
     mouse_frac_x_ = 0.0f;
     mouse_frac_y_ = 0.0f;
     left_stick_smoother_.reset();
@@ -203,6 +254,7 @@ void MappingEngine::processFrame(const ControllerState& state) {
     std::scoped_lock lock(runtime_mutex_);
     if (last_seen_snapshot_ != snap.get()) {
         activator_states_.assign(snap->total_activator_states, activator::ActivatorRuntimeState{});
+        group_states_.assign(snap->total_group_states, activator::ButtonGroupRuntimeState{});
         layer_manager_.reset(snap->raw_profile->default_layer_id);
         last_seen_snapshot_ = snap.get();
     }
@@ -243,10 +295,34 @@ void MappingEngine::processFrame(const ControllerState& state) {
     ButtonMask cancelled_inputs = 0;
     std::string pending_profile_switch;
 
+    // Evaluate per-button mutually-exclusive activator groups once per frame (zero allocations)
+    std::array<activator::ButtonGroupOutput, 32> group_outputs{};
+    const size_t group_count = std::min(layer.button_groups.size(), group_outputs.size());
+    for (size_t gi = 0; gi < group_count; ++gi) {
+        const auto& bg = layer.button_groups[gi];
+        const bool pressed = hasButton(effective_buttons, bg.input);
+        group_outputs[gi] = activator::evaluateButtonGroup(
+            bg.config, group_states_[bg.state_index], pressed, state.timestamp_ns
+        );
+    }
+
     for (const auto& ca : layer.activators) {
         const bool input_pressed = hasButton(effective_buttons, ca.input);
         auto& rt_state = activator_states_[ca.state_index];
-        bool active = activator::evaluateActivator(ca.config, rt_state, input_pressed, state.timestamp_ns);
+        bool active = false;
+
+        if (ca.group_index < group_count) {
+            const auto& gout = group_outputs[ca.group_index];
+            switch (ca.config.trigger_type) {
+                case profile::ActivatorType::SinglePress: active = gout.click_active; break;
+                case profile::ActivatorType::Hold:        active = gout.hold_active; break;
+                case profile::ActivatorType::DoublePress: active = gout.double_active; break;
+                case profile::ActivatorType::TriplePress: active = gout.triple_active; break;
+                default: break;
+            }
+        } else {
+            active = activator::evaluateActivator(ca.config, rt_state, input_pressed, state.timestamp_ns);
+        }
 
         // Activator priority cancellation: if a higher-priority activator already claimed this input, suppress lower ones.
         if (hasButton(cancelled_inputs, ca.input)) {
@@ -337,6 +413,7 @@ void MappingEngine::processFrame(const ControllerState& state) {
     if (layer_changed) {
         output_.releaseAllOwned();
         if (virtual_manager_) virtual_manager_->resetToNeutral();
+        for (auto& gs : group_states_) gs.reset();
         mouse_frac_x_ = 0.0f;
         mouse_frac_y_ = 0.0f;
         return;

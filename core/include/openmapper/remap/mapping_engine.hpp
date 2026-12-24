@@ -49,11 +49,20 @@ public:
     std::string activeLayerId() const;
 
 private:
+    static constexpr size_t kNoGroup = static_cast<size_t>(-1);
+
+    struct CompiledButtonGroup {
+        ButtonId input = ButtonId::None;
+        activator::ButtonGroupConfig config{};
+        size_t state_index = 0;
+    };
+
     struct CompiledActivator {
         ButtonId input = ButtonId::None;
         profile::ActivatorConfig config{};
         uint16_t resolved_vk = 0; // Pre-resolved Win32 VK for zero-alloc hot-loop aggregation
         size_t state_index = 0;
+        size_t group_index = kNoGroup;
     };
 
     struct CompiledStickKeys {
@@ -65,6 +74,7 @@ private:
 
     struct CompiledLayer {
         std::string id;
+        std::vector<CompiledButtonGroup> button_groups;
         std::vector<CompiledActivator> activators;
         profile::StickMapping left_stick{};
         CompiledStickKeys left_stick_vks{};
@@ -80,6 +90,7 @@ private:
         std::shared_ptr<const profile::Profile> raw_profile;
         std::vector<CompiledLayer> layers;
         size_t total_activator_states = 0;
+        size_t total_group_states = 0;
     };
 
     void resetRuntimeStateLocked();
@@ -97,6 +108,7 @@ private:
     mutable std::mutex runtime_mutex_;
     layer::LayerManager layer_manager_;
     std::vector<activator::ActivatorRuntimeState> activator_states_;
+    std::vector<activator::ButtonGroupRuntimeState> group_states_;
     const CompiledSnapshot* last_seen_snapshot_ = nullptr;
     float mouse_frac_x_ = 0.0f;
     float mouse_frac_y_ = 0.0f;

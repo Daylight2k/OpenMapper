@@ -22,11 +22,13 @@ export const GameLibraryPage: React.FC = () => {
     games,
     profiles,
     fallbackPolicy,
+    autoSwitchEnabled,
     scanGames,
     addManualGame,
     assignProfileToGame,
     removeGameById,
     updateFallbackPolicy,
+    toggleAutoSwitch,
   } = useAppStore();
 
   const [pendingExePath, setPendingExePath] = useState<string | null>(null);
@@ -57,6 +59,16 @@ export const GameLibraryPage: React.FC = () => {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <label className="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-slate-700 bg-obsidian-900 px-3 py-2 text-xs text-slate-200">
+            <input
+              type="checkbox"
+              checked={autoSwitchEnabled}
+              onChange={(e) => void toggleAutoSwitch(e.target.checked)}
+              className="h-3.5 w-3.5 accent-cyan-400"
+            />
+            <span>{t('games.autoSwitch')}</span>
+          </label>
+
           <select
             value={fallbackPolicy}
             onChange={(e) => updateFallbackPolicy(e.target.value as FallbackPolicy)}

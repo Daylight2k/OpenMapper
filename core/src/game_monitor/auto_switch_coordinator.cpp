@@ -48,11 +48,10 @@ std::optional<SwitchDecision> AutoSwitchCoordinator::onProcessExited(std::string
     if (norm.empty() || active_game_exe_.empty() || norm != active_game_exe_) {
         return std::nullopt;
     }
-    active_game_exe_.clear();
     if (active_profile_id_ == default_profile_id_) {
+        active_game_exe_.clear();
         return std::nullopt;
     }
-    active_profile_id_ = default_profile_id_;
     return SwitchDecision{
         default_profile_id_,
         "",
@@ -62,19 +61,26 @@ std::optional<SwitchDecision> AutoSwitchCoordinator::onProcessExited(std::string
     };
 }
 
+void AutoSwitchCoordinator::confirmApplied(const SwitchDecision& decision) {
+    active_profile_id_ = decision.target_profile_id;
+    if (decision.reason == "game_started") {
+        active_game_exe_ = decision.executable_name;
+    } else {
+        active_game_exe_.clear();
+    }
+}
+
 std::optional<SwitchDecision> AutoSwitchCoordinator::evaluateTarget(
     std::string_view exe_path,
     const GameLibrary& library
-) {
+) const {
     const std::string exe_name = normalizeExeName(exe_path);
     auto matched = library.matchExecutable(exe_path);
 
     if (matched && !matched->assigned_profile_id.empty()) {
-        active_game_exe_ = exe_name;
-        if (active_profile_id_ == matched->assigned_profile_id) {
+        if (active_profile_id_ == matched->assigned_profile_id && active_game_exe_ == exe_name) {
             return std::nullopt;
         }
-        active_profile_id_ = matched->assigned_profile_id;
         return SwitchDecision{
             matched->assigned_profile_id,
             matched->id,
@@ -85,11 +91,9 @@ std::optional<SwitchDecision> AutoSwitchCoordinator::evaluateTarget(
     }
 
     if (library.fallbackPolicy() == FallbackPolicy::DesktopProfile) {
-        active_game_exe_.clear();
         if (active_profile_id_ == default_profile_id_) {
             return std::nullopt;
         }
-        active_profile_id_ = default_profile_id_;
         return SwitchDecision{
             default_profile_id_,
             "",

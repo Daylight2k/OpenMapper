@@ -140,6 +140,7 @@ interface AppState {
   profiles: ProfileSummary[];
   games: GameEntry[];
   fallbackPolicy: FallbackPolicy;
+  autoSwitchEnabled: boolean;
   editingProfile: Profile;
   appliedProfileSnapshot: string;
   selectedButton: ButtonId | null;
@@ -168,6 +169,7 @@ interface AppState {
   assignProfileToGame: (gameId: string, profileId: string) => Promise<void>;
   removeGameById: (gameId: string) => Promise<void>;
   updateFallbackPolicy: (policy: FallbackPolicy) => Promise<void>;
+  toggleAutoSwitch: (enabled: boolean) => Promise<void>;
   triggerRumbleTest: (deviceId: string) => Promise<void>;
 }
 
@@ -183,6 +185,7 @@ export const useAppStore = create<AppState>((set, get) => ({
   profiles: [],
   games: [],
   fallbackPolicy: 'desktop_profile',
+  autoSwitchEnabled: true,
   editingProfile: createDefaultLocalProfile(),
   appliedProfileSnapshot: JSON.stringify(createDefaultLocalProfile()),
   selectedButton: 'BTN_SOUTH',
@@ -238,6 +241,7 @@ export const useAppStore = create<AppState>((set, get) => ({
         profiles,
         games: gamesRes.games ?? [],
         fallbackPolicy: gamesRes.fallback_policy ?? 'desktop_profile',
+        autoSwitchEnabled: gamesRes.auto_switch_enabled ?? true,
         editingProfile: resolvedProfile,
         appliedProfileSnapshot: JSON.stringify(resolvedProfile),
         livePreviewEnabled: status.live_preview_enabled,
@@ -398,6 +402,15 @@ export const useAppStore = create<AppState>((set, get) => ({
     set({ fallbackPolicy: policy });
     try {
       await ipc.setFallbackPolicy(policy);
+    } catch {
+      // ignore
+    }
+  },
+
+  toggleAutoSwitch: async (enabled) => {
+    set({ autoSwitchEnabled: enabled });
+    try {
+      await ipc.setAutoSwitchEnabled(enabled);
     } catch {
       // ignore
     }

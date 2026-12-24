@@ -74,12 +74,20 @@ std::vector<std::wstring> decodeMultiSz(const std::vector<wchar_t>& buf) {
 class Win32HidHideDriverClient final : public IHidHideDriverClient {
 public:
     bool isDriverPresent() const noexcept override {
+        return driverPresence() == DriverPresence::Present;
+    }
+
+    DriverPresence driverPresence() const noexcept override {
         HANDLE h = openControlDevice();
         if (h != INVALID_HANDLE_VALUE) {
             CloseHandle(h);
-            return true;
+            return DriverPresence::Present;
         }
-        return false;
+        const DWORD err = GetLastError();
+        if (err == ERROR_FILE_NOT_FOUND || err == ERROR_PATH_NOT_FOUND) {
+            return DriverPresence::NotInstalled;
+        }
+        return DriverPresence::Inaccessible;
     }
 
     Result<std::vector<std::wstring>> getWhitelist() const override {
@@ -353,7 +361,14 @@ size_t HidHideManager::recoverAllOwned() {
     const size_t count = owned_hidden_devices_.size();
     if (count == 0) return 0;
 
-    if (isDriverInstalled()) {
+    const DriverPresence presence = driver_ ? driver_->driverPresence() : DriverPresence::NotInstalled;
+    if (presence == DriverPresence::Inaccessible) {
+        // CRITICAL: Driver exists or failed transiently (e.g. access denied / busy).
+        // Never wipe recovery manifest when driver access failed!
+        return 0;
+    }
+
+    if (presence == DriverPresence::Present) {
         auto bl = driver_->getBlacklist();
         if (!bl) {
             // Preserve recovery manifest so a subsequent retry can still unhide the device!

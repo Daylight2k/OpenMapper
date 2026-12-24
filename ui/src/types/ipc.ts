@@ -114,6 +114,7 @@ export type ActivatorType =
   | 'Hold'
   | 'LongPress'
   | 'DoublePress'
+  | 'TriplePress'
   | 'Toggle'
   | 'Turbo';
 
@@ -133,6 +134,7 @@ export interface ActivatorConfig {
   hold_time_ms: number;
   double_press_window_ms: number;
   turbo_interval_ms: number;
+  click_pulse_ms?: number;
   action: MappingAction;
 }
 

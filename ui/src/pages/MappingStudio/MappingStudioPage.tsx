@@ -1,12 +1,12 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Gamepad2, Keyboard, Mouse, Share2, Sparkles } from 'lucide-react';
+import { Check, ChevronDown, ChevronUp, Gamepad2, Plus, Share2, SlidersHorizontal, Sparkles, Trash2 } from 'lucide-react';
 import { DualSenseControllerSvg } from '../../assets/controllers/DualSenseControllerSvg';
 import { XboxControllerSvg } from '../../assets/controllers/XboxControllerSvg';
 import { AiMappingModal } from '../../components/AiMappingModal';
 import { ShareProfileModal } from '../../components/ShareProfileModal';
 import { useI18n } from '../../services/i18n';
 import { useAppStore } from '../../store/useAppStore';
-import type { ActivatorType, ButtonId, MappingAction, MouseButtonId, StickOutputMode } from '../../types/ipc';
+import type { ActivatorConfig, ActivatorType, ButtonId, MouseButtonId, StickOutputMode } from '../../types/ipc';
 
 const KEY_OPTIONS = [
   'Space', 'W', 'A', 'S', 'D', 'E', 'F', 'R', 'Q', 'C', 'V', '1', '2', '3', '4',
@@ -14,7 +14,7 @@ const KEY_OPTIONS = [
 ];
 
 const MOUSE_BUTTONS: MouseButtonId[] = ['Left', 'Right', 'Middle', 'X1', 'X2'];
-const ACTIVATORS: ActivatorType[] = ['SinglePress', 'Hold', 'LongPress', 'DoublePress', 'Toggle', 'Turbo'];
+const ADVANCED_ACTIVATORS: ActivatorType[] = ['SinglePress', 'Hold', 'DoublePress', 'TriplePress'];
 
 function browserKeyToOpenMapperKey(e: React.KeyboardEvent): string | null {
   if (e.code === 'Space') return 'Space';
@@ -63,7 +63,8 @@ export const MappingStudioPage: React.FC = () => {
   const mainLayer = editingProfile.layers[0];
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
-  const [capturingKey, setCapturingKey] = useState(false);
+  const [capturingIndex, setCapturingIndex] = useState<number | null>(null);
+  const [expandedAdvanced, setExpandedAdvanced] = useState<Record<number, boolean>>({});
   const [hapticEnabled, setHapticEnabled] = useState(true);
 
   const isAppliedInEngine = engineStatus?.active_profile_id === editingProfile.id;
@@ -104,40 +105,68 @@ export const MappingStudioPage: React.FC = () => {
   );
 
   const currentMapping = mainLayer.mappings.find((m) => m.input === selectedButton);
-  const currentActivator = currentMapping?.activators[0];
+  const currentActivators = currentMapping?.activators ?? [];
   const isSelectedPressed = selectedButton ? pressedButtons.has(selectedButton) : false;
 
-  const updateSelectedMapping = (action: MappingAction, triggerType?: ActivatorType) => {
+  const activatorLabel = (type: ActivatorType) => {
+    switch (type) {
+      case 'SinglePress': return t('mapping.actClick');
+      case 'Hold': return t('mapping.actHold');
+      case 'DoublePress': return t('mapping.actDouble');
+      case 'TriplePress': return t('mapping.actTriple');
+      default: return type;
+    }
+  };
+
+  const updateButtonActivators = (updater: (acts: ActivatorConfig[]) => ActivatorConfig[]) => {
     if (!selectedButton) return;
     const next = structuredClone(editingProfile);
     const layer = next.layers[0];
     const idx = layer.mappings.findIndex((m) => m.input === selectedButton);
-
-    if (action.type === 'None') {
+    const prev = idx >= 0 ? layer.mappings[idx].activators : [];
+    const updated = updater(prev);
+    if (updated.length === 0) {
       if (idx >= 0) layer.mappings.splice(idx, 1);
+    } else if (idx >= 0) {
+      layer.mappings[idx].activators = updated;
     } else {
-      const act = {
-        trigger_type: triggerType ?? currentActivator?.trigger_type ?? 'SinglePress',
-        hold_time_ms: currentActivator?.hold_time_ms ?? 300,
-        double_press_window_ms: currentActivator?.double_press_window_ms ?? 300,
-        turbo_interval_ms: currentActivator?.turbo_interval_ms ?? 80,
-        action,
-      };
-      if (idx >= 0) {
-        layer.mappings[idx].activators = [act];
-      } else {
-        layer.mappings.push({ input: selectedButton, activators: [act] });
-      }
+      layer.mappings.push({ input: selectedButton, activators: updated });
     }
     setEditingProfile(next);
   };
 
-  const handleKeyCapture = (e: React.KeyboardEvent<HTMLInputElement>) => {
+  const addActivatorToSelected = () => {
+    const used = new Set(currentActivators.map((a) => a.trigger_type));
+    const nextType = ADVANCED_ACTIVATORS.find((at) => !used.has(at));
+    if (!nextType) return;
+    const newAct: ActivatorConfig = {
+      trigger_type: nextType,
+      hold_time_ms: 500,
+      double_press_window_ms: 250,
+      turbo_interval_ms: 80,
+      click_pulse_ms: 35,
+      action: { type: 'Key', code: 'E' },
+    };
+    updateButtonActivators((acts) => [...acts, newAct]);
+  };
+
+  const patchActivatorAt = (index: number, patch: Partial<ActivatorConfig>) => {
+    updateButtonActivators((acts) =>
+      acts.map((a, i) => (i === index ? { ...a, ...patch } : a))
+    );
+  };
+
+  const removeActivatorAt = (index: number) => {
+    updateButtonActivators((acts) => acts.filter((_, i) => i !== index));
+    setCapturingIndex(null);
+  };
+
+  const handleKeyCaptureAt = (index: number, e: React.KeyboardEvent<HTMLInputElement>) => {
     e.preventDefault();
     const mapped = browserKeyToOpenMapperKey(e);
     if (mapped) {
-      updateSelectedMapping({ type: 'Key', code: mapped });
-      setCapturingKey(false);
+      patchActivatorAt(index, { action: { type: 'Key', code: mapped } });
+      setCapturingIndex(null);
     }
   };
 
@@ -373,100 +402,225 @@ export const MappingStudioPage: React.FC = () => {
         <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {selectedButton && (
             <>
-              <div>
-                <label className="text-[11px] font-medium text-slate-400">Output Type</label>
-                <div className="relative mt-1.5">
-                  <select
-                    value={currentActivator?.action.type ?? 'None'}
-                    onChange={(e) => {
-                      const v = e.target.value;
-                      if (v === 'None') updateSelectedMapping({ type: 'None' });
-                      else if (v === 'Key') updateSelectedMapping({ type: 'Key', code: 'Space' });
-                      else if (v === 'MouseButton') updateSelectedMapping({ type: 'MouseButton', button: 'Left' });
-                    }}
-                    className="w-full rounded-lg border border-slate-700/80 bg-[#121824] px-3 py-2 text-xs font-medium text-slate-100 focus:border-cyan-500 focus:outline-none"
+              {/* Multi-Action Activator Header + Add Action Button */}
+              <div className="flex items-center justify-between">
+                <span className="text-xs font-semibold text-slate-200">
+                  Actions ({currentActivators.length}/{ADVANCED_ACTIVATORS.length})
+                </span>
+                {currentActivators.length < ADVANCED_ACTIVATORS.length && (
+                  <button
+                    type="button"
+                    onClick={addActivatorToSelected}
+                    className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-semibold text-cyan-200 hover:bg-cyan-500/25"
                   >
-                    <option value="None">Unmapped</option>
-                    <option value="Key">Keyboard Key</option>
-                    <option value="MouseButton">Mouse Button</option>
-                  </select>
-                </div>
+                    <Plus className="h-3 w-3" />
+                    {t('mapping.addAction')}
+                  </button>
+                )}
               </div>
 
-              {currentActivator?.action.type === 'Key' && (
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-medium text-slate-400">Key</label>
-                    <Keyboard className="h-3.5 w-3.5 text-slate-500" />
-                  </div>
-                  <input
-                    readOnly
-                    value={capturingKey ? 'Press any key...' : currentActivator.action.code}
-                    onFocus={() => setCapturingKey(true)}
-                    onBlur={() => setCapturingKey(false)}
-                    onKeyDown={handleKeyCapture}
-                    className={`mt-1.5 w-full cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold focus:outline-none ${
-                      capturingKey
-                        ? 'border-cyan-400 bg-cyan-500/10 text-cyan-300'
-                        : 'border-slate-700/80 bg-[#121824] text-white hover:border-slate-600'
-                    }`}
-                  />
-                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
-                    <span>Click box &amp; press any key...</span>
-                    <select
-                      value={KEY_OPTIONS.includes(currentActivator.action.code) ? currentActivator.action.code : ''}
-                      onChange={(e) => e.target.value && updateSelectedMapping({ type: 'Key', code: e.target.value })}
-                      className="rounded border border-slate-800 bg-[#0d121c] px-1.5 py-0.5 text-[10px] text-slate-400"
-                    >
-                      <option value="">Pick...</option>
-                      {KEY_OPTIONS.map((k) => (
-                        <option key={k} value={k}>
-                          {k}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
+              {currentActivators.length === 0 ? (
+                <div className="rounded-xl border border-dashed border-slate-800 bg-[#0f1420] p-3.5 text-center text-[11px] text-slate-400">
+                  {t('mapping.noActions')}
                 </div>
-              )}
+              ) : (
+                <div className="space-y-3">
+                  {currentActivators.map((act, idx) => {
+                    const otherUsed = new Set(
+                      currentActivators.filter((_, i) => i !== idx).map((a) => a.trigger_type)
+                    );
+                    const isAdvOpen = Boolean(expandedAdvanced[idx]);
+                    const isCapturing = capturingIndex === idx;
 
-              {currentActivator?.action.type === 'MouseButton' && (
-                <div>
-                  <div className="flex items-center justify-between">
-                    <label className="text-[11px] font-medium text-slate-400">Mouse Button</label>
-                    <Mouse className="h-3.5 w-3.5 text-slate-500" />
-                  </div>
-                  <select
-                    value={currentActivator.action.button}
-                    onChange={(e) =>
-                      updateSelectedMapping({ type: 'MouseButton', button: e.target.value as MouseButtonId })
-                    }
-                    className="mt-1.5 w-full rounded-lg border border-slate-700/80 bg-[#121824] px-3 py-2 text-xs text-slate-100"
-                  >
-                    {MOUSE_BUTTONS.map((mb) => (
-                      <option key={mb} value={mb}>
-                        Mouse Click ({mb})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              )}
+                    return (
+                      <div
+                        key={`${selectedButton}-${act.trigger_type}-${idx}`}
+                        className="space-y-2.5 rounded-xl border border-slate-800 bg-[#0f1420] p-3"
+                      >
+                        {/* Row 1: Activator Type + Delete */}
+                        <div className="flex items-center justify-between gap-2">
+                          <select
+                            value={act.trigger_type}
+                            onChange={(e) =>
+                              patchActivatorAt(idx, { trigger_type: e.target.value as ActivatorType })
+                            }
+                            className="flex-1 rounded-md border border-cyan-500/35 bg-[#0b101a] px-2 py-1 text-[11px] font-semibold text-cyan-200 focus:border-cyan-400 focus:outline-none"
+                          >
+                            {ADVANCED_ACTIVATORS.filter(
+                              (at) => at === act.trigger_type || !otherUsed.has(at)
+                            ).map((at) => (
+                              <option key={at} value={at}>
+                                {activatorLabel(at)}
+                              </option>
+                            ))}
+                          </select>
+                          <button
+                            type="button"
+                            onClick={() => removeActivatorAt(idx)}
+                            className="rounded-md p-1 text-slate-500 hover:bg-rose-500/15 hover:text-rose-400"
+                            title="Remove action"
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
 
-              {currentActivator && (
-                <div>
-                  <label className="text-[11px] font-medium text-slate-400">Activator</label>
-                  <select
-                    value={currentActivator.trigger_type}
-                    onChange={(e) =>
-                      updateSelectedMapping(currentActivator.action, e.target.value as ActivatorType)
-                    }
-                    className="mt-1.5 w-full rounded-lg border border-slate-700/80 bg-[#121824] px-3 py-2 text-xs text-slate-100"
-                  >
-                    {ACTIVATORS.map((a) => (
-                      <option key={a} value={a}>
-                        {a}
-                      </option>
-                    ))}
-                  </select>
+                        {/* Row 2: Output Action Type */}
+                        <div className="flex items-center gap-2">
+                          <select
+                            value={act.action.type}
+                            onChange={(e) => {
+                              const v = e.target.value;
+                              if (v === 'Key') patchActivatorAt(idx, { action: { type: 'Key', code: 'Space' } });
+                              else if (v === 'MouseButton')
+                                patchActivatorAt(idx, { action: { type: 'MouseButton', button: 'Left' } });
+                            }}
+                            className="w-28 rounded-md border border-slate-700/80 bg-[#121824] px-2 py-1.5 text-[11px] text-slate-200 focus:border-cyan-500 focus:outline-none"
+                          >
+                            <option value="Key">{t('mapping.keyAction')}</option>
+                            <option value="MouseButton">{t('mapping.mouseAction')}</option>
+                          </select>
+
+                          {act.action.type === 'Key' && (
+                            <div className="flex flex-1 items-center gap-1">
+                              <input
+                                readOnly
+                                value={isCapturing ? 'Press key...' : act.action.code}
+                                onFocus={() => setCapturingIndex(idx)}
+                                onBlur={() => setCapturingIndex(null)}
+                                onKeyDown={(e) => handleKeyCaptureAt(idx, e)}
+                                className={`w-full cursor-pointer rounded-md border px-2 py-1.5 font-mono text-[11px] font-semibold focus:outline-none ${
+                                  isCapturing
+                                    ? 'border-cyan-400 bg-cyan-500/10 text-cyan-300'
+                                    : 'border-slate-700/80 bg-[#121824] text-white'
+                                }`}
+                              />
+                              <select
+                                value={KEY_OPTIONS.includes(act.action.code) ? act.action.code : ''}
+                                onChange={(e) =>
+                                  e.target.value &&
+                                  patchActivatorAt(idx, { action: { type: 'Key', code: e.target.value } })
+                                }
+                                className="w-12 rounded-md border border-slate-800 bg-[#0d121c] px-1 py-1.5 text-[10px] text-slate-400"
+                              >
+                                <option value="">...</option>
+                                {KEY_OPTIONS.map((k) => (
+                                  <option key={k} value={k}>
+                                    {k}
+                                  </option>
+                                ))}
+                              </select>
+                            </div>
+                          )}
+
+                          {act.action.type === 'MouseButton' && (
+                            <select
+                              value={act.action.button}
+                              onChange={(e) =>
+                                patchActivatorAt(idx, {
+                                  action: { type: 'MouseButton', button: e.target.value as MouseButtonId },
+                                })
+                              }
+                              className="flex-1 rounded-md border border-slate-700/80 bg-[#121824] px-2 py-1.5 text-[11px] text-slate-100"
+                            >
+                              {MOUSE_BUTTONS.map((mb) => (
+                                <option key={mb} value={mb}>
+                                  Mouse ({mb})
+                                </option>
+                              ))}
+                            </select>
+                          )}
+                        </div>
+
+                        {/* Row 3: Expandable Advanced Timing (ms) */}
+                        <div className="border-t border-slate-800/70 pt-2">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setExpandedAdvanced((prev) => ({ ...prev, [idx]: !prev[idx] }))
+                            }
+                            className="flex w-full items-center justify-between text-[10px] font-medium text-slate-400 hover:text-cyan-300"
+                          >
+                            <span className="inline-flex items-center gap-1">
+                              <SlidersHorizontal className="h-3 w-3" />
+                              {t('mapping.advancedTiming')}
+                              <span className="font-mono text-slate-500">
+                                {act.trigger_type === 'Hold'
+                                  ? `· ${act.hold_time_ms}ms`
+                                  : act.trigger_type === 'DoublePress' || act.trigger_type === 'TriplePress'
+                                    ? `· ${act.double_press_window_ms}ms`
+                                    : `· ${act.click_pulse_ms ?? 35}ms`}
+                              </span>
+                            </span>
+                            {isAdvOpen ? <ChevronUp className="h-3 w-3" /> : <ChevronDown className="h-3 w-3" />}
+                          </button>
+
+                          {isAdvOpen && (
+                            <div className="mt-2 space-y-2 rounded-lg bg-[#0b0f18] p-2 text-[10px] text-slate-300">
+                              {act.trigger_type === 'Hold' && (
+                                <label className="flex items-center justify-between gap-2">
+                                  <span>{t('mapping.holdThreshold')}</span>
+                                  <input
+                                    type="number"
+                                    min={50}
+                                    max={5000}
+                                    step={50}
+                                    value={act.hold_time_ms}
+                                    onChange={(e) =>
+                                      patchActivatorAt(idx, {
+                                        hold_time_ms: Math.max(50, Math.min(5000, Number(e.target.value) || 500)),
+                                      })
+                                    }
+                                    className="w-20 rounded border border-slate-700 bg-[#121824] px-2 py-0.5 text-right font-mono text-cyan-300"
+                                  />
+                                </label>
+                              )}
+
+                              {(act.trigger_type === 'DoublePress' || act.trigger_type === 'TriplePress') && (
+                                <label className="flex items-center justify-between gap-2">
+                                  <span>{t('mapping.tapInterval')}</span>
+                                  <input
+                                    type="number"
+                                    min={50}
+                                    max={2000}
+                                    step={25}
+                                    value={act.double_press_window_ms}
+                                    onChange={(e) =>
+                                      patchActivatorAt(idx, {
+                                        double_press_window_ms: Math.max(
+                                          50,
+                                          Math.min(2000, Number(e.target.value) || 250)
+                                        ),
+                                      })
+                                    }
+                                    className="w-20 rounded border border-slate-700 bg-[#121824] px-2 py-0.5 text-right font-mono text-cyan-300"
+                                  />
+                                </label>
+                              )}
+
+                              {act.trigger_type === 'SinglePress' && (
+                                <label className="flex items-center justify-between gap-2">
+                                  <span>{t('mapping.clickPulse')}</span>
+                                  <input
+                                    type="number"
+                                    min={10}
+                                    max={500}
+                                    step={5}
+                                    value={act.click_pulse_ms ?? 35}
+                                    onChange={(e) =>
+                                      patchActivatorAt(idx, {
+                                        click_pulse_ms: Math.max(10, Math.min(500, Number(e.target.value) || 35)),
+                                      })
+                                    }
+                                    className="w-20 rounded border border-slate-700 bg-[#121824] px-2 py-0.5 text-right font-mono text-cyan-300"
+                                  />
+                                </label>
+                              )}
+                            </div>
+                          )}
+                        </div>
+                      </div>
+                    );
+                  })}
                 </div>
               )}
 
@@ -654,13 +808,21 @@ export const MappingStudioPage: React.FC = () => {
                 <div className="text-xs font-semibold text-slate-200">{t('mapping.mappedControls')}</div>
                 <div className="mt-2.5 space-y-1.5">
                   {mainLayer.mappings.map((m) => {
-                    const a = m.activators[0];
-                    const desc =
-                      a?.action.type === 'Key'
-                        ? a.action.code
-                        : a?.action.type === 'MouseButton'
-                          ? `Mouse Click (${a.action.button})`
-                          : a?.action.type ?? 'None';
+                    const desc = m.activators
+                      .map((a) => {
+                        const actName =
+                          a.action.type === 'Key'
+                            ? a.action.code
+                            : a.action.type === 'MouseButton'
+                              ? `M:${a.action.button}`
+                              : a.action.type;
+                        if (a.trigger_type === 'SinglePress') return actName;
+                        if (a.trigger_type === 'Hold') return `Hold:${actName}`;
+                        if (a.trigger_type === 'DoublePress') return `2x:${actName}`;
+                        if (a.trigger_type === 'TriplePress') return `3x:${actName}`;
+                        return `${a.trigger_type}:${actName}`;
+                      })
+                      .join(' · ');
                     const live = pressedButtons.has(m.input);
                     const sel = selectedButton === m.input;
 

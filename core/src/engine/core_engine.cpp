@@ -5,6 +5,7 @@
 
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
+#include <TlHelp32.h>
 #ifdef DeviceCapabilities
 #undef DeviceCapabilities
 #endif
@@ -110,6 +111,40 @@ nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& act
             {"disconnect_recoveries", st.metrics.disconnect_recoveries}
         }}
     };
+}
+
+bool isProcessRunningByExeName(const std::string& lower_exe_name) {
+    if (lower_exe_name.empty()) return false;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return true; // Assume running on snapshot error to avoid false fallback.
+
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(PROCESSENTRY32W);
+    bool found = false;
+    if (Process32FirstW(snap, &entry)) {
+        do {
+            const int len = static_cast<int>(std::wcslen(entry.szExeFile));
+            const int needed = WideCharToMultiByte(CP_UTF8, 0, entry.szExeFile, len, nullptr, 0, nullptr, nullptr);
+            if (needed > 0) {
+                std::string name(static_cast<size_t>(needed), '\0');
+                WideCharToMultiByte(CP_UTF8, 0, entry.szExeFile, len, name.data(), needed, nullptr, nullptr);
+                if (game_monitor::normalizeExeName(name) == lower_exe_name) {
+                    found = true;
+                    break;
+                }
+            }
+        } while (Process32NextW(snap, &entry));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+uint64_t steadyNowMs() noexcept {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()
+        ).count()
+    );
 }
 
 } // namespace
@@ -247,75 +282,127 @@ EngineStatus CoreEngine::getStatus() const {
 }
 
 void CoreEngine::onForegroundWindowChanged(const game_monitor::ForegroundWindowInfo& info) {
-    // Ignore OpenMapper's own UI window so switching to edit profiles does not unexpectedly overwrite them.
-    if (info.executable_name == "openmapper-shell.exe" || info.executable_name == "openmapper-core.exe") {
+    processForegroundChangeAt(info.executable_path, steadyNowMs());
+}
+
+void CoreEngine::processForegroundChangeAt(const std::string& executable_path, uint64_t now_ms) {
+    if (!auto_switch_enabled_.load(std::memory_order_acquire)) {
         return;
     }
-
-    std::optional<game_monitor::GameEntry> matched;
-    game_monitor::FallbackPolicy fallback = game_monitor::FallbackPolicy::DesktopProfile;
+    std::optional<game_monitor::SwitchDecision> decision;
     {
         std::scoped_lock lock(game_mutex_);
-        matched = game_library_.matchExecutable(info.executable_path);
-        fallback = game_library_.fallbackPolicy();
+        decision = auto_switch_coordinator_.onForegroundChanged(executable_path, game_library_, now_ms);
+    }
+    if (decision) {
+        (void)applyAutoSwitchDecision(*decision);
+    }
+}
+
+void CoreEngine::tickAutoSwitchAt(uint64_t now_ms) {
+    if (!auto_switch_enabled_.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::optional<game_monitor::SwitchDecision> decision;
+    {
+        std::scoped_lock lock(game_mutex_);
+        decision = auto_switch_coordinator_.tick(game_library_, now_ms);
+    }
+    if (decision) {
+        (void)applyAutoSwitchDecision(*decision);
+    }
+}
+
+void CoreEngine::notifyProcessExited(const std::string& executable_name) {
+    if (!auto_switch_enabled_.load(std::memory_order_acquire)) {
+        return;
+    }
+    std::optional<game_monitor::SwitchDecision> decision;
+    {
+        std::scoped_lock lock(game_mutex_);
+        decision = auto_switch_coordinator_.onProcessExited(executable_name);
+    }
+    if (decision) {
+        (void)applyAutoSwitchDecision(*decision);
+    }
+}
+
+std::string CoreEngine::coordinatorActiveProfileId() const {
+    std::scoped_lock lock(game_mutex_);
+    return auto_switch_coordinator_.activeProfileId();
+}
+
+bool CoreEngine::applyAutoSwitchDecision(const game_monitor::SwitchDecision& decision) {
+    auto loaded = profile_store_.loadProfile(decision.target_profile_id);
+    if (!loaded) {
+        spdlog::warn("Auto-switch target profile '{}' failed to load: {}",
+                     decision.target_profile_id, loaded.error().message);
+        return false;
+    }
+    auto applied = mapping_engine_.applyProfile(loaded.value());
+    if (!applied) {
+        spdlog::warn("Auto-switch target profile '{}' failed to apply: {}",
+                     decision.target_profile_id, applied.error().message);
+        return false;
     }
 
-    if (matched && !matched->assigned_profile_id.empty()) {
-        auto current = mapping_engine_.activeProfile();
-        if (!current || current->id != matched->assigned_profile_id) {
-            if (auto loaded = profile_store_.loadProfile(matched->assigned_profile_id)) {
-                if (mapping_engine_.applyProfile(loaded.value())) {
-                    {
-                        std::scoped_lock lock(game_mutex_);
-                        active_game_title_ = matched->title;
-                        active_game_exe_ = info.executable_name;
-                    }
-                    spdlog::info("Auto-switched profile to '{}' for game '{}' ({})",
-                                 loaded.value().name, matched->title, info.executable_name);
-                    ipc_server_.emitEvent("profile_auto_switched", {
-                        {"game_id", matched->id},
-                        {"game_title", matched->title},
-                        {"executable", info.executable_name},
-                        {"profile_id", loaded.value().id},
-                        {"profile_name", loaded.value().name}
-                    });
-                    ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), matched->title, profile_store_.directory().parent_path().string()));
-                }
-            }
-        }
-    } else if (fallback == game_monitor::FallbackPolicy::DesktopProfile) {
-        auto current = mapping_engine_.activeProfile();
-        if (current && current->id != "desktop-default") {
-            if (auto def = profile_store_.loadProfile("desktop-default")) {
-                if (mapping_engine_.applyProfile(def.value())) {
-                    {
-                        std::scoped_lock lock(game_mutex_);
-                        active_game_title_.clear();
-                        active_game_exe_ = info.executable_name;
-                    }
-                    spdlog::info("Foreground left game; reverted to Desktop Default profile.");
-                    ipc_server_.emitEvent("profile_auto_switched", {
-                        {"game_id", ""},
-                        {"game_title", "Desktop"},
-                        {"executable", info.executable_name},
-                        {"profile_id", def.value().id},
-                        {"profile_name", def.value().name}
-                    });
-                    ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), "", profile_store_.directory().parent_path().string()));
-                }
-            }
+    {
+        std::scoped_lock lock(game_mutex_);
+        auto_switch_coordinator_.confirmApplied(decision);
+        if (decision.reason == "game_started") {
+            active_game_title_ = decision.game_title;
+            active_game_exe_ = decision.executable_name;
+        } else {
+            active_game_title_.clear();
+            active_game_exe_.clear();
         }
     }
+
+    spdlog::info("Auto-switched profile to '{}' (reason={}, exe={})",
+                 loaded.value().name, decision.reason, decision.executable_name);
+    ipc_server_.emitEvent("profile_auto_switched", {
+        {"game_id", decision.game_id},
+        {"game_title", decision.game_title},
+        {"executable", decision.executable_name},
+        {"profile_id", loaded.value().id},
+        {"profile_name", loaded.value().name},
+        {"reason", decision.reason}
+    });
+    ipc_server_.emitEvent(
+        "engine_status_changed",
+        engineStatusToJson(getStatus(), decision.reason == "game_started" ? decision.game_title : "",
+                           profile_store_.directory().parent_path().string())
+    );
+    return true;
 }
 
 void CoreEngine::inputLoop(std::stop_token st) {
     using clock = std::chrono::steady_clock;
     auto last_discovery = clock::now() - std::chrono::seconds(5);
     auto last_preview_emit = clock::now();
+    auto last_autoswitch_tick = clock::now();
+    auto last_process_check = clock::now();
     std::string active_input_device_id;
 
     while (!st.stop_requested()) {
         const auto cycle_start = clock::now();
+
+        if (cycle_start - last_autoswitch_tick >= std::chrono::milliseconds(50)) {
+            last_autoswitch_tick = cycle_start;
+            tickAutoSwitchAt(steadyNowMs());
+        }
+
+        if (cycle_start - last_process_check >= std::chrono::seconds(1)) {
+            last_process_check = cycle_start;
+            std::string watched_exe;
+            {
+                std::scoped_lock lock(game_mutex_);
+                watched_exe = auto_switch_coordinator_.activeGameExe();
+            }
+            if (!watched_exe.empty() && !isProcessRunningByExeName(watched_exe)) {
+                notifyProcessExited(watched_exe);
+            }
+        }
 
         if (cycle_start - last_discovery >= std::chrono::milliseconds(500)) {
             last_discovery = cycle_start;
@@ -593,8 +680,36 @@ nlohmann::json CoreEngine::handleIpcCommand(const std::string& command, const nl
         for (const auto& g : game_library_.listGames()) arr.push_back(game_monitor::gameEntryToJson(g));
         return {
             {"games", arr},
-            {"fallback_policy", game_library_.fallbackPolicy() == game_monitor::FallbackPolicy::KeepLastGameProfile ? "keep_last" : "desktop_profile"}
+            {"fallback_policy", game_library_.fallbackPolicy() == game_monitor::FallbackPolicy::KeepLastGameProfile ? "keep_last" : "desktop_profile"},
+            {"auto_switch_enabled", auto_switch_enabled_.load(std::memory_order_acquire)}
         };
+    }
+    if (command == "set_auto_switch_enabled") {
+        const bool enabled = payload.value("enabled", true);
+        auto_switch_enabled_.store(enabled, std::memory_order_release);
+        if (!enabled) {
+            std::scoped_lock lock(game_mutex_);
+            auto_switch_coordinator_.clearPending();
+        }
+        return {{"auto_switch_enabled", enabled}};
+    }
+    if (command == "add_game_executable") {
+        std::scoped_lock lock(game_mutex_);
+        auto res = game_library_.addExecutableToGame(
+            payload.value("game_id", std::string()),
+            payload.value("executable_path", std::string())
+        );
+        if (!res) return {{"__error", res.error().message}};
+        return {{"added", true}};
+    }
+    if (command == "set_game_priority") {
+        std::scoped_lock lock(game_mutex_);
+        auto res = game_library_.setGamePriority(
+            payload.value("game_id", std::string()),
+            payload.value("priority", 0)
+        );
+        if (!res) return {{"__error", res.error().message}};
+        return {{"priority", payload.value("priority", 0)}};
     }
     if (command == "scan_installed_games") {
         std::scoped_lock lock(game_mutex_);
@@ -698,6 +813,40 @@ nlohmann::json CoreEngine::handleIpcCommand(const std::string& command, const nl
     }
 
     return {{"__error", "Unknown command: " + command}};
+}
+
+bool isProcessRunningByExeName(const std::string& lower_exe_name) {
+    if (lower_exe_name.empty()) return false;
+    HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
+    if (snap == INVALID_HANDLE_VALUE) return true; // Assume running on snapshot error to avoid false fallback.
+
+    PROCESSENTRY32W entry{};
+    entry.dwSize = sizeof(PROCESSENTRY32W);
+    bool found = false;
+    if (Process32FirstW(snap, &entry)) {
+        do {
+            const int len = static_cast<int>(std::wcslen(entry.szExeFile));
+            const int needed = WideCharToMultiByte(CP_UTF8, 0, entry.szExeFile, len, nullptr, 0, nullptr, nullptr);
+            if (needed > 0) {
+                std::string name(static_cast<size_t>(needed), '\0');
+                WideCharToMultiByte(CP_UTF8, 0, entry.szExeFile, len, name.data(), needed, nullptr, nullptr);
+                if (game_monitor::normalizeExeName(name) == lower_exe_name) {
+                    found = true;
+                    break;
+                }
+            }
+        } while (Process32NextW(snap, &entry));
+    }
+    CloseHandle(snap);
+    return found;
+}
+
+uint64_t steadyNowMs() noexcept {
+    return static_cast<uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(
+            std::chrono::steady_clock::now().time_since_epoch()
+        ).count()
+    );
 }
 
 } // namespace openmapper::engine

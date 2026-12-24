@@ -105,12 +105,13 @@ struct Action {
 
 struct ActivatorConfig {
     ActivatorType trigger_type = ActivatorType::SinglePress;
-    uint32_t hold_time_ms = 300;
-    uint32_t double_press_window_ms = 300;
+    uint32_t hold_time_ms = 500;
+    uint32_t double_press_window_ms = 250;
     uint32_t turbo_interval_ms = 80;
     Action action{};
     int32_t priority = 0;                     // Higher priority evaluates first & can cancel lower on same input
     bool cancels_lower_priority = false;
+    uint32_t click_pulse_ms = 35;             // Non-blocking pulse duration for delayed Click/Double/Triple
 };
 
 struct ButtonMapping {

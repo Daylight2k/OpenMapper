@@ -3,6 +3,7 @@
 #include "openmapper/device/device_manager.hpp"
 #include "openmapper/diagnostics/metrics_collector.hpp"
 #include "openmapper/domain/types.hpp"
+#include "openmapper/game_monitor/auto_switch_coordinator.hpp"
 #include "openmapper/game_monitor/foreground_monitor.hpp"
 #include "openmapper/game_monitor/game_library.hpp"
 #include "openmapper/hidhide/hidhide_manager.hpp"
@@ -39,9 +40,16 @@ public:
     EngineStatus getStatus() const;
     device::DeviceManager& deviceManager() noexcept { return device_manager_; }
 
+    // Deterministic entrypoints for end-to-end M6 auto-switch testing without OS hooks.
+    void processForegroundChangeAt(const std::string& executable_path, uint64_t now_ms);
+    void tickAutoSwitchAt(uint64_t now_ms);
+    void notifyProcessExited(const std::string& executable_name);
+    std::string coordinatorActiveProfileId() const;
+
 private:
     void inputLoop(std::stop_token st);
     void onForegroundWindowChanged(const game_monitor::ForegroundWindowInfo& info);
+    bool applyAutoSwitchDecision(const game_monitor::SwitchDecision& decision);
     void stopLoopsAndReleaseResources();
 
     std::function<void()> on_shutdown_requested_;
@@ -53,7 +61,9 @@ private:
     profile::ProfileStore profile_store_;
     mutable std::mutex game_mutex_;
     game_monitor::GameLibrary game_library_;
+    game_monitor::AutoSwitchCoordinator auto_switch_coordinator_{400};
     game_monitor::ForegroundMonitor foreground_monitor_;
+    std::atomic<bool> auto_switch_enabled_{true};
     std::string active_game_title_;
     std::string active_game_exe_;
     std::string selected_device_id_;

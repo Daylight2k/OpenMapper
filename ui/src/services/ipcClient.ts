@@ -88,9 +88,26 @@ export async function testRumble(deviceId: string, leftMotor = 0.6, rightMotor =
   });
 }
 
-export async function listGames(): Promise<{ games: GameEntry[]; fallback_policy: FallbackPolicy }> {
-  if (!isTauri()) return { games: [], fallback_policy: 'desktop_profile' };
+export async function listGames(): Promise<{
+  games: GameEntry[];
+  fallback_policy: FallbackPolicy;
+  auto_switch_enabled?: boolean;
+}> {
+  if (!isTauri()) return { games: [], fallback_policy: 'desktop_profile', auto_switch_enabled: true };
   return tauriInvoke('list_games');
+}
+
+export async function setAutoSwitchEnabled(enabled: boolean): Promise<{ auto_switch_enabled: boolean }> {
+  if (!isTauri()) return { auto_switch_enabled: enabled };
+  return tauriInvoke('set_auto_switch_enabled', { enabled });
+}
+
+export async function addGameExecutable(gameId: string, executablePath: string): Promise<void> {
+  await tauriInvoke('add_game_executable', { game_id: gameId, executable_path: executablePath });
+}
+
+export async function setGamePriority(gameId: string, priority: number): Promise<void> {
+  await tauriInvoke('set_game_priority', { game_id: gameId, priority });
 }
 
 export async function scanInstalledGames(): Promise<GameEntry[]> {

@@ -434,6 +434,7 @@ nlohmann::json toJson(const Profile& p) {
                     {"hold_time_ms", a.hold_time_ms},
                     {"double_press_window_ms", a.double_press_window_ms},
                     {"turbo_interval_ms", a.turbo_interval_ms},
+                    {"click_pulse_ms", a.click_pulse_ms},
                     {"priority", a.priority},
                     {"cancels_lower_priority", a.cancels_lower_priority},
                     {"action", actionToJson(a.action)}
@@ -586,9 +587,10 @@ Result<Profile> fromJson(const nlohmann::json& j) {
 
                         ActivatorConfig ac{};
                         ac.trigger_type = *at;
-                        ac.hold_time_ms = aj.value("hold_time_ms", 300u);
-                        ac.double_press_window_ms = aj.value("double_press_window_ms", 300u);
+                        ac.hold_time_ms = aj.value("hold_time_ms", 500u);
+                        ac.double_press_window_ms = aj.value("double_press_window_ms", 250u);
                         ac.turbo_interval_ms = aj.value("turbo_interval_ms", 80u);
+                        ac.click_pulse_ms = aj.value("click_pulse_ms", 35u);
                         ac.priority = aj.value("priority", 0);
                         ac.cancels_lower_priority = aj.value("cancels_lower_priority", false);
                         ac.action = std::move(act.value());
@@ -698,6 +700,17 @@ ValidationReport validateProfile(const Profile& p) {
                 if (!seen_activators.insert(a.trigger_type).second) {
                     addError("Duplicate activator type on " + std::string(openmapper::toString(m.input)) + " in layer " + l.id);
                 }
+                if ((a.trigger_type == ActivatorType::Hold || a.trigger_type == ActivatorType::LongPress) &&
+                    (a.hold_time_ms < 50 || a.hold_time_ms > 5000)) {
+                    addError("Hold threshold must be between 50ms and 5000ms.");
+                }
+                if ((a.trigger_type == ActivatorType::DoublePress || a.trigger_type == ActivatorType::TriplePress) &&
+                    (a.double_press_window_ms < 50 || a.double_press_window_ms > 2000)) {
+                    addError("Double/Triple click interval must be between 50ms and 2000ms.");
+                }
+                if (a.click_pulse_ms < 10 || a.click_pulse_ms > 500) {
+                    addError("Click pulse duration must be between 10ms and 500ms.");
+                }
                 if (a.trigger_type == ActivatorType::Turbo && a.turbo_interval_ms < 20) {
                     addError("Turbo interval must be >= 20ms.");
                 }
@@ -799,7 +812,9 @@ std::vector<ProfileSummary> ProfileStore::listProfiles() const {
         if (!f) continue;
         try {
             nlohmann::json j = nlohmann::json::parse(f);
-            auto parsed = fromJson(j);
+            auto migrated = migrateProfileJson(j);
+            if (!migrated) continue;
+            auto parsed = fromJson(migrated.value());
             if (!parsed) continue;
             const auto& p = parsed.value();
             size_t total_mappings = 0;
@@ -893,7 +908,11 @@ Result<Profile> ProfileStore::loadProfile(const std::string& id) const {
     if (!f) return Result<Profile>::err("IO_ERROR", "Failed to open profile file.");
     try {
         nlohmann::json j = nlohmann::json::parse(f);
-        return fromJson(j);
+        auto migrated = migrateProfileJson(j);
+        if (!migrated) {
+            return Result<Profile>::err(migrated.error().code, migrated.error().message);
+        }
+        return fromJson(migrated.value());
     } catch (const std::exception& ex) {
         return Result<Profile>::err("PARSE_ERROR", ex.what());
     }
@@ -935,6 +954,10 @@ Result<Profile> ProfileStore::duplicateProfile(
 ) {
     if (!isSafeId(new_id)) {
         return Result<Profile>::err("INVALID_ID", "New profile id contains invalid characters.");
+    }
+    std::error_code ec;
+    if (std::filesystem::exists(dir_ / (new_id + ".json"), ec)) {
+        return Result<Profile>::err("ALREADY_EXISTS", "Target profile already exists: " + new_id);
     }
     auto src = loadProfile(source_id);
     if (!src) return src;
