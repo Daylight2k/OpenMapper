@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Eye, EyeOff, FolderKanban, Share2, Sparkles } from 'lucide-react';
+import { Check, Keyboard, Mouse, Share2, Sparkles } from 'lucide-react';
 import { DualSenseControllerSvg } from '../../assets/controllers/DualSenseControllerSvg';
 import { XboxControllerSvg } from '../../assets/controllers/XboxControllerSvg';
 import { AiMappingModal } from '../../components/AiMappingModal';
@@ -15,6 +15,28 @@ const KEY_OPTIONS = [
 const MOUSE_BUTTONS: MouseButtonId[] = ['Left', 'Right', 'Middle', 'X1', 'X2'];
 const ACTIVATORS: ActivatorType[] = ['SinglePress', 'Hold', 'LongPress', 'DoublePress', 'Toggle', 'Turbo'];
 
+function browserKeyToOpenMapperKey(e: React.KeyboardEvent): string | null {
+  if (e.code === 'Space') return 'Space';
+  if (e.code === 'ShiftLeft') return 'LShift';
+  if (e.code === 'ShiftRight') return 'RShift';
+  if (e.code === 'ControlLeft') return 'LCtrl';
+  if (e.code === 'ControlRight') return 'RCtrl';
+  if (e.code === 'AltLeft') return 'LAlt';
+  if (e.code === 'AltRight') return 'RAlt';
+  if (e.code === 'Escape') return 'Escape';
+  if (e.code === 'Enter') return 'Enter';
+  if (e.code === 'Tab') return 'Tab';
+  if (e.code === 'Backspace') return 'Backspace';
+  if (e.code === 'ArrowUp') return 'Up';
+  if (e.code === 'ArrowDown') return 'Down';
+  if (e.code === 'ArrowLeft') return 'Left';
+  if (e.code === 'ArrowRight') return 'Right';
+  if (/^Key[A-Z]$/.test(e.code)) return e.code.slice(3);
+  if (/^Digit[0-9]$/.test(e.code)) return e.code.slice(5);
+  if (/^F([1-9]|1[0-2])$/.test(e.code)) return e.code;
+  return null;
+}
+
 export const MappingStudioPage: React.FC = () => {
   const {
     editingProfile,
@@ -28,21 +50,25 @@ export const MappingStudioPage: React.FC = () => {
     previewFamily,
     setPreviewFamily,
     liveInput,
-    livePreviewEnabled,
     toggleLivePreview,
     applyEditingProfile,
+    devices,
+    triggerRumbleTest,
   } = useAppStore();
 
   const mainLayer = editingProfile.layers[0];
   const [aiModalOpen, setAiModalOpen] = useState(false);
   const [shareModalOpen, setShareModalOpen] = useState(false);
+  const [capturingKey, setCapturingKey] = useState(false);
+  const [hapticEnabled, setHapticEnabled] = useState(true);
+
   const isAppliedInEngine = engineStatus?.active_profile_id === editingProfile.id;
   const hasUnsavedChanges = useMemo(
     () => JSON.stringify(editingProfile) !== appliedProfileSnapshot,
     [editingProfile, appliedProfileSnapshot]
   );
 
-  // Auto-enable 60Hz live preview while Mapping Studio is open (Spec §12.4).
+  // Auto-enable 60Hz live preview while Mapping Studio is open
   useEffect(() => {
     toggleLivePreview(true);
     return () => {
@@ -62,6 +88,7 @@ export const MappingStudioPage: React.FC = () => {
 
   const currentMapping = mainLayer.mappings.find((m) => m.input === selectedButton);
   const currentActivator = currentMapping?.activators[0];
+  const isSelectedPressed = selectedButton ? pressedButtons.has(selectedButton) : false;
 
   const updateSelectedMapping = (action: MappingAction, triggerType?: ActivatorType) => {
     if (!selectedButton) return;
@@ -88,60 +115,145 @@ export const MappingStudioPage: React.FC = () => {
     setEditingProfile(next);
   };
 
-  return (
-    <div className="flex h-full flex-col gap-5">
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <h1 className="text-2xl font-bold tracking-tight text-white">Mapping Studio</h1>
-            <span
-              className={`rounded-full px-2.5 py-0.5 text-[11px] font-medium ${
-                hasUnsavedChanges
-                  ? 'bg-amber-500/15 text-amber-300'
-                  : isAppliedInEngine
-                    ? 'bg-emerald-500/15 text-emerald-300'
-                    : 'bg-slate-800 text-slate-300'
-              }`}
-            >
-              {hasUnsavedChanges
-                ? 'Unsaved Changes'
-                : isAppliedInEngine
-                  ? 'Active in Core'
-                  : 'Saved Profile'}
-            </span>
-          </div>
-          <p className="mt-0.5 text-sm text-slate-400">
-            Click any control on the controller to bind keyboard keys, mouse buttons, and activators.
-          </p>
-        </div>
+  const handleKeyCapture = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    const mapped = browserKeyToOpenMapperKey(e);
+    if (mapped) {
+      updateSelectedMapping({ type: 'Key', code: mapped });
+      setCapturingKey(false);
+    }
+  };
 
-        <div className="flex flex-wrap items-center gap-2">
-          {/* Active Profile Switcher */}
-          <div className="flex items-center gap-1.5 rounded-lg border border-slate-700 bg-obsidian-900 px-2.5 py-1.5">
-            <FolderKanban className="h-3.5 w-3.5 text-cyan-400" />
-            <span className="text-[11px] text-slate-400">Profile:</span>
+  const rightStickCurve = mainLayer.sticks.RIGHT_STICK.curve_type;
+
+  return (
+    <div className="-m-6 flex h-[calc(100%+3rem)] overflow-hidden bg-[#080b11]">
+      {/* Center Studio Area */}
+      <div className="flex flex-1 flex-col overflow-hidden">
+        {/* Top Studio Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-[#0b0f17] px-6 py-4">
+          <div>
+            <div className="flex items-center gap-2.5">
+              <h1 className="text-xl font-bold tracking-tight text-white">Mapping Studio</h1>
+              <span
+                className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
+                  hasUnsavedChanges
+                    ? 'bg-amber-500/15 text-amber-300'
+                    : isAppliedInEngine
+                      ? 'bg-emerald-500/15 text-emerald-300'
+                      : 'bg-slate-800 text-slate-400'
+                }`}
+              >
+                {hasUnsavedChanges
+                  ? 'Unsaved'
+                  : isAppliedInEngine
+                    ? 'Active'
+                    : 'Saved'}
+              </span>
+            </div>
+            <div className="mt-0.5 text-xs text-slate-400">
+              Active Profile: <span className="text-slate-200">{editingProfile.name}</span>
+            </div>
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Profile Switcher Dropdown */}
             <select
               value={editingProfile.id}
               onChange={(e) => loadProfileForEdit(e.target.value)}
-              className="max-w-[200px] bg-transparent text-xs font-semibold text-white focus:outline-none"
-              title="Switch profile in Mapping Studio"
+              className="max-w-[210px] rounded-lg border border-slate-700/90 bg-[#121824] px-3 py-2 text-xs font-medium text-slate-100 focus:border-cyan-500 focus:outline-none"
+              title="Switch Profile"
             >
               {!profiles.some((p) => p.id === editingProfile.id) && (
-                <option value={editingProfile.id} className="bg-obsidian-900 text-white">
-                  {editingProfile.name}
-                </option>
+                <option value={editingProfile.id}>{editingProfile.name}</option>
               )}
               {profiles.map((p) => (
-                <option key={p.id} value={p.id} className="bg-obsidian-900 text-white">
+                <option key={p.id} value={p.id}>
                   {p.name}
                 </option>
               ))}
             </select>
+
+            <button
+              onClick={() => setShareModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/90 bg-[#121824] px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/50 hover:text-white"
+            >
+              <Share2 className="h-3.5 w-3.5" />
+              Share / Import
+            </button>
+
+            <button
+              onClick={() => setAiModalOpen(true)}
+              className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-400 to-sky-400 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-[0_0_16px_rgba(34,211,238,0.35)] hover:brightness-110"
+            >
+              <Sparkles className="h-3.5 w-3.5" />
+              AI Suggest
+            </button>
+
+            {hasUnsavedChanges && (
+              <button
+                onClick={() => applyEditingProfile()}
+                className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-[0_0_16px_rgba(16,185,129,0.35)] hover:bg-emerald-400"
+              >
+                <Check className="h-4 w-4" />
+                Apply
+              </button>
+            )}
           </div>
-          <div className="flex rounded-lg border border-slate-800 bg-obsidian-900 p-0.5 text-xs">
+        </div>
+
+        {/* Technical Grid + Concentric Radar Controller Canvas */}
+        <div
+          className="relative flex flex-1 flex-col items-center justify-center overflow-hidden p-6"
+          style={{
+            backgroundImage:
+              'linear-gradient(to right, rgba(30, 41, 59, 0.22) 1px, transparent 1px), linear-gradient(to bottom, rgba(30, 41, 59, 0.22) 1px, transparent 1px)',
+            backgroundSize: '36px 36px',
+          }}
+        >
+          {/* Concentric Radar Rings */}
+          <svg
+            viewBox="0 0 800 500"
+            className="pointer-events-none absolute inset-0 h-full w-full opacity-35"
+            preserveAspectRatio="xMidYMid slice"
+          >
+            <circle cx="400" cy="250" r="145" fill="none" stroke="#1e293b" strokeWidth="1" />
+            <circle cx="400" cy="250" r="225" fill="none" stroke="#1e293b" strokeWidth="1" />
+            <circle cx="400" cy="250" r="305" fill="none" stroke="#1e293b" strokeWidth="1" />
+          </svg>
+
+          {/* Interactive Controller SVG */}
+          <div className="relative z-10 flex w-full items-center justify-center">
+            {previewFamily === 'DualSense' ? (
+              <DualSenseControllerSvg
+                selectedButton={selectedButton}
+                pressedButtons={pressedButtons}
+                mappedButtons={mappedButtons}
+                leftStick={liveInput?.left_stick}
+                rightStick={liveInput?.right_stick}
+                leftTrigger={liveInput?.left_trigger}
+                rightTrigger={liveInput?.right_trigger}
+                onSelect={setSelectedButton}
+              />
+            ) : (
+              <XboxControllerSvg
+                selectedButton={selectedButton}
+                pressedButtons={pressedButtons}
+                mappedButtons={mappedButtons}
+                leftStick={liveInput?.left_stick}
+                rightStick={liveInput?.right_stick}
+                leftTrigger={liveInput?.left_trigger}
+                rightTrigger={liveInput?.right_trigger}
+                onSelect={setSelectedButton}
+              />
+            )}
+          </div>
+
+          {/* Bottom-left Controller Visual Switcher */}
+          <div className="absolute bottom-4 left-5 z-10 flex rounded-lg border border-slate-800 bg-[#0d121c]/90 p-0.5 text-[11px] backdrop-blur-sm">
             <button
               onClick={() => setPreviewFamily('Xbox')}
-              className={`rounded-md px-3 py-1.5 font-medium ${
+              className={`rounded-md px-2.5 py-1 font-medium ${
                 previewFamily === 'Xbox' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
               }`}
             >
@@ -149,167 +261,117 @@ export const MappingStudioPage: React.FC = () => {
             </button>
             <button
               onClick={() => setPreviewFamily('DualSense')}
-              className={`rounded-md px-3 py-1.5 font-medium ${
+              className={`rounded-md px-2.5 py-1 font-medium ${
                 previewFamily === 'DualSense' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
               }`}
             >
               DualSense
             </button>
           </div>
-
-          <button
-            onClick={() => toggleLivePreview(!livePreviewEnabled)}
-            className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-2 text-xs font-medium ${
-              livePreviewEnabled
-                ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-300'
-                : 'border-slate-700 bg-obsidian-800 text-slate-300'
-            }`}
-          >
-            {livePreviewEnabled ? <Eye className="h-3.5 w-3.5" /> : <EyeOff className="h-3.5 w-3.5" />}
-            Live Highlight
-          </button>
-
-          <button
-            onClick={() => setShareModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-obsidian-800 px-3 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/50 hover:text-white"
-          >
-            <Share2 className="h-3.5 w-3.5" />
-            Share / Import
-          </button>
-
-          <button
-            onClick={() => setAiModalOpen(true)}
-            className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3 py-2 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/25"
-          >
-            <Sparkles className="h-3.5 w-3.5" />
-            AI Suggest
-          </button>
-
-          {hasUnsavedChanges && (
-            <button
-              onClick={() => applyEditingProfile()}
-              className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
-            >
-              <Check className="h-4 w-4" />
-              Apply (Hot Reload)
-            </button>
-          )}
         </div>
       </div>
 
-      <div className="grid flex-1 grid-cols-1 gap-5 lg:grid-cols-3">
-        {/* Interactive Controller Canvas */}
-        <div className="flex flex-col items-center justify-center rounded-xl border border-slate-800 bg-obsidian-900 p-6 lg:col-span-2">
-          {previewFamily === 'DualSense' ? (
-            <DualSenseControllerSvg
-              selectedButton={selectedButton}
-              pressedButtons={pressedButtons}
-              mappedButtons={mappedButtons}
-              leftStick={liveInput?.left_stick}
-              rightStick={liveInput?.right_stick}
-              leftTrigger={liveInput?.left_trigger}
-              rightTrigger={liveInput?.right_trigger}
-              onSelect={setSelectedButton}
-            />
-          ) : (
-            <XboxControllerSvg
-              selectedButton={selectedButton}
-              pressedButtons={pressedButtons}
-              mappedButtons={mappedButtons}
-              leftStick={liveInput?.left_stick}
-              rightStick={liveInput?.right_stick}
-              leftTrigger={liveInput?.left_trigger}
-              rightTrigger={liveInput?.right_trigger}
-              onSelect={setSelectedButton}
-            />
-          )}
-          <div className="mt-4 flex flex-wrap items-center justify-center gap-5 text-[11px] text-slate-400">
-            <span className="flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-cyan-400" /> Selected
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-cyan-900 ring-1 ring-cyan-400" /> Mapped
-            </span>
-            <span className="flex items-center gap-1.5">
-              <span className="h-2.5 w-2.5 rounded-full bg-emerald-400 shadow-[0_0_8px_#34d399]" /> Live Pressed
-            </span>
+      {/* Fixed Right Inspector Panel */}
+      <aside className="flex w-80 flex-col border-l border-slate-800/80 bg-[#0c1018]">
+        {/* Selected Control Header */}
+        <div className="border-b border-slate-800/80 px-5 py-4">
+          <div className="text-sm font-bold tracking-tight text-white">
+            Selected Control: <span className="font-mono text-cyan-300">{selectedButton ?? 'None'}</span>
           </div>
-
-          <div className="mt-3 flex min-h-7 flex-wrap items-center justify-center gap-1.5">
-            {pressedButtons.size > 0 ? (
-              Array.from(pressedButtons).map((btn) => (
-                <button
-                  key={btn}
-                  onClick={() => setSelectedButton(btn)}
-                  className="rounded-md border border-emerald-400/50 bg-emerald-500/20 px-2 py-0.5 font-mono text-[11px] font-semibold text-emerald-300"
-                  title="Click to map this button"
-                >
-                  {btn}
-                </button>
-              ))
-            ) : (
-              <span className="text-[11px] text-slate-500">
-                Press any button on your controller to highlight it live
-              </span>
-            )}
+          <div className="mt-2">
+            <span
+              className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                isSelectedPressed
+                  ? 'border border-emerald-500/40 bg-emerald-500/15 text-emerald-300'
+                  : 'border border-slate-800 bg-slate-900 text-slate-500'
+              }`}
+            >
+              <span
+                className={`h-1.5 w-1.5 rounded-full ${
+                  isSelectedPressed ? 'bg-emerald-400 shadow-[0_0_6px_#34d399]' : 'bg-slate-600'
+                }`}
+              />
+              {isSelectedPressed ? 'ACTIVE PRESS' : 'IDLE'}
+            </span>
           </div>
         </div>
 
-        {/* Mapping Inspector */}
-        <div className="rounded-xl border border-slate-800 bg-obsidian-900 p-5">
-          <div className="text-xs uppercase tracking-wider text-slate-400">Selected Control</div>
-          <div className="mt-1 text-lg font-bold text-cyan-300">{selectedButton ?? 'None'}</div>
-
+        {/* Controls Form */}
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
           {selectedButton && (
-            <div className="mt-5 space-y-4">
+            <>
               <div>
-                <label className="block text-xs font-medium text-slate-400">Output Type</label>
-                <select
-                  value={currentActivator?.action.type ?? 'None'}
-                  onChange={(e) => {
-                    const v = e.target.value;
-                    if (v === 'None') updateSelectedMapping({ type: 'None' });
-                    else if (v === 'Key') updateSelectedMapping({ type: 'Key', code: 'Space' });
-                    else if (v === 'MouseButton') updateSelectedMapping({ type: 'MouseButton', button: 'Left' });
-                  }}
-                  className="mt-1.5 w-full rounded-lg border border-slate-700 bg-obsidian-950 px-3 py-2 text-xs text-slate-100"
-                >
-                  <option value="None">Unmapped</option>
-                  <option value="Key">Keyboard Key</option>
-                  <option value="MouseButton">Mouse Button</option>
-                </select>
+                <label className="text-[11px] font-medium text-slate-400">Output Type</label>
+                <div className="relative mt-1.5">
+                  <select
+                    value={currentActivator?.action.type ?? 'None'}
+                    onChange={(e) => {
+                      const v = e.target.value;
+                      if (v === 'None') updateSelectedMapping({ type: 'None' });
+                      else if (v === 'Key') updateSelectedMapping({ type: 'Key', code: 'Space' });
+                      else if (v === 'MouseButton') updateSelectedMapping({ type: 'MouseButton', button: 'Left' });
+                    }}
+                    className="w-full rounded-lg border border-slate-700/80 bg-[#121824] px-3 py-2 text-xs font-medium text-slate-100 focus:border-cyan-500 focus:outline-none"
+                  >
+                    <option value="None">Unmapped</option>
+                    <option value="Key">Keyboard Key</option>
+                    <option value="MouseButton">Mouse Button</option>
+                  </select>
+                </div>
               </div>
 
               {currentActivator?.action.type === 'Key' && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-400">Keyboard Key</label>
-                  <select
-                    value={currentActivator.action.code}
-                    onChange={(e) => updateSelectedMapping({ type: 'Key', code: e.target.value })}
-                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-obsidian-950 px-3 py-2 text-xs text-slate-100"
-                  >
-                    {KEY_OPTIONS.map((k) => (
-                      <option key={k} value={k}>
-                        {k}
-                      </option>
-                    ))}
-                  </select>
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-medium text-slate-400">Key</label>
+                    <Keyboard className="h-3.5 w-3.5 text-slate-500" />
+                  </div>
+                  <input
+                    readOnly
+                    value={capturingKey ? 'Press any key...' : currentActivator.action.code}
+                    onFocus={() => setCapturingKey(true)}
+                    onBlur={() => setCapturingKey(false)}
+                    onKeyDown={handleKeyCapture}
+                    className={`mt-1.5 w-full cursor-pointer rounded-lg border px-3 py-2 text-xs font-semibold focus:outline-none ${
+                      capturingKey
+                        ? 'border-cyan-400 bg-cyan-500/10 text-cyan-300'
+                        : 'border-slate-700/80 bg-[#121824] text-white hover:border-slate-600'
+                    }`}
+                  />
+                  <div className="mt-1.5 flex items-center justify-between text-[11px] text-slate-500">
+                    <span>Click box &amp; press any key...</span>
+                    <select
+                      value={KEY_OPTIONS.includes(currentActivator.action.code) ? currentActivator.action.code : ''}
+                      onChange={(e) => e.target.value && updateSelectedMapping({ type: 'Key', code: e.target.value })}
+                      className="rounded border border-slate-800 bg-[#0d121c] px-1.5 py-0.5 text-[10px] text-slate-400"
+                    >
+                      <option value="">Pick...</option>
+                      {KEY_OPTIONS.map((k) => (
+                        <option key={k} value={k}>
+                          {k}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
                 </div>
               )}
 
               {currentActivator?.action.type === 'MouseButton' && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-400">Mouse Button</label>
+                  <div className="flex items-center justify-between">
+                    <label className="text-[11px] font-medium text-slate-400">Mouse Button</label>
+                    <Mouse className="h-3.5 w-3.5 text-slate-500" />
+                  </div>
                   <select
                     value={currentActivator.action.button}
                     onChange={(e) =>
                       updateSelectedMapping({ type: 'MouseButton', button: e.target.value as MouseButtonId })
                     }
-                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-obsidian-950 px-3 py-2 text-xs text-slate-100"
+                    className="mt-1.5 w-full rounded-lg border border-slate-700/80 bg-[#121824] px-3 py-2 text-xs text-slate-100"
                   >
                     {MOUSE_BUTTONS.map((mb) => (
                       <option key={mb} value={mb}>
-                        {mb} Click
+                        Mouse Click ({mb})
                       </option>
                     ))}
                   </select>
@@ -318,13 +380,13 @@ export const MappingStudioPage: React.FC = () => {
 
               {currentActivator && (
                 <div>
-                  <label className="block text-xs font-medium text-slate-400">Activator</label>
+                  <label className="text-[11px] font-medium text-slate-400">Activator</label>
                   <select
                     value={currentActivator.trigger_type}
                     onChange={(e) =>
                       updateSelectedMapping(currentActivator.action, e.target.value as ActivatorType)
                     }
-                    className="mt-1.5 w-full rounded-lg border border-slate-700 bg-obsidian-950 px-3 py-2 text-xs text-slate-100"
+                    className="mt-1.5 w-full rounded-lg border border-slate-700/80 bg-[#121824] px-3 py-2 text-xs text-slate-100"
                   >
                     {ACTIVATORS.map((a) => (
                       <option key={a} value={a}>
@@ -335,38 +397,112 @@ export const MappingStudioPage: React.FC = () => {
                 </div>
               )}
 
-              <div className="border-t border-slate-800 pt-4">
-                <div className="text-xs font-medium text-slate-400">Active Mappings ({mainLayer.mappings.length})</div>
-                <div className="mt-2 max-h-44 space-y-1.5 overflow-y-auto pr-1">
+              {/* Mini Response Curve & Haptic Row */}
+              <div className="grid grid-cols-2 gap-3 border-t border-slate-800/80 pt-4">
+                <div>
+                  <div className="text-[11px] font-medium text-slate-400">Response Curve</div>
+                  <div className="mt-1.5 flex items-center gap-2">
+                    <svg viewBox="0 0 48 32" className="h-8 w-12 rounded border border-slate-700/80 bg-[#090d14]">
+                      <path
+                        d={
+                          rightStickCurve === 'Smooth'
+                            ? 'M 2 30 C 18 30, 30 2, 46 2'
+                            : rightStickCurve === 'Aggressive'
+                              ? 'M 2 30 Q 10 4, 46 2'
+                              : 'M 2 30 L 46 2'
+                        }
+                        fill="none"
+                        stroke="#38bdf8"
+                        strokeWidth="2"
+                      />
+                    </svg>
+                    <span className="rounded border border-slate-700/80 bg-[#121824] px-2 py-1 text-[10px] font-medium text-slate-300">
+                      {rightStickCurve}
+                    </span>
+                  </div>
+                </div>
+
+                <div>
+                  <div className="text-[11px] font-medium text-slate-400">Haptic Feedback</div>
+                  <div className="mt-2 flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const next = !hapticEnabled;
+                        setHapticEnabled(next);
+                        if (next && devices[0]?.capabilities.has_rumble) {
+                          triggerRumbleTest(devices[0].id);
+                        }
+                      }}
+                      className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
+                        hapticEnabled ? 'bg-cyan-500' : 'bg-slate-700'
+                      }`}
+                    >
+                      <span
+                        className={`inline-block h-3.5 w-3.5 transform rounded-full bg-white transition-transform ${
+                          hapticEnabled ? 'translate-x-4' : 'translate-x-1'
+                        }`}
+                      />
+                    </button>
+                    <span className="text-[11px] font-semibold text-slate-300">
+                      {hapticEnabled ? 'ON' : 'OFF'}
+                    </span>
+                  </div>
+                </div>
+              </div>
+
+              {/* Mapped Controls Pill List */}
+              <div className="border-t border-slate-800/80 pt-4">
+                <div className="text-xs font-semibold text-slate-200">Mapped Controls</div>
+                <div className="mt-2.5 space-y-1.5">
                   {mainLayer.mappings.map((m) => {
                     const a = m.activators[0];
                     const desc =
                       a?.action.type === 'Key'
-                        ? `Key: ${a.action.code}`
+                        ? a.action.code
                         : a?.action.type === 'MouseButton'
-                          ? `Mouse: ${a.action.button}`
+                          ? `Mouse Click (${a.action.button})`
                           : a?.action.type ?? 'None';
+                    const live = pressedButtons.has(m.input);
+                    const sel = selectedButton === m.input;
+
                     return (
                       <button
                         key={m.input}
                         onClick={() => setSelectedButton(m.input)}
-                        className={`flex w-full items-center justify-between rounded-md px-2.5 py-1.5 text-left text-xs ${
-                          selectedButton === m.input
-                            ? 'bg-cyan-500/15 text-cyan-200'
-                            : 'bg-obsidian-950/60 text-slate-300 hover:bg-obsidian-800'
-                        }`}
+                        className="flex w-full items-center gap-2 rounded-lg py-0.5 text-left transition-colors hover:brightness-125"
                       >
-                        <span className="font-mono text-[11px]">{m.input}</span>
-                        <span className="text-slate-400">{desc}</span>
+                        <span
+                          className={`rounded-md border px-2 py-0.5 font-mono text-[11px] font-semibold ${
+                            live
+                              ? 'border-emerald-500/60 bg-emerald-500/20 text-emerald-300'
+                              : sel
+                                ? 'border-cyan-500/50 bg-cyan-500/15 text-cyan-300'
+                                : 'border-slate-700/80 bg-[#121824] text-slate-300'
+                          }`}
+                        >
+                          {m.input}
+                        </span>
+                        <span className="text-[11px] text-slate-500">→</span>
+                        <span
+                          className={`truncate rounded-md border px-2 py-0.5 text-[11px] font-medium ${
+                            live
+                              ? 'border-emerald-500/50 bg-emerald-500/15 text-emerald-200'
+                              : 'border-slate-800 bg-[#141a26] text-slate-200'
+                          }`}
+                        >
+                          {desc}
+                        </span>
                       </button>
                     );
                   })}
                 </div>
               </div>
-            </div>
+            </>
           )}
         </div>
-      </div>
+      </aside>
+
       <AiMappingModal
         open={aiModalOpen}
         initialGameTitle={
@@ -377,6 +513,7 @@ export const MappingStudioPage: React.FC = () => {
         executable={editingProfile.game_executables[0]}
         onClose={() => setAiModalOpen(false)}
       />
+
       <ShareProfileModal
         open={shareModalOpen}
         onClose={() => setShareModalOpen(false)}
