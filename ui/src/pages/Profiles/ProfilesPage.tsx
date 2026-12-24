@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { Download, Plus, Share2, Trash2, Upload } from 'lucide-react';
 import { ShareProfileModal } from '../../components/ShareProfileModal';
 import { useI18n } from '../../services/i18n';
+import { exportProfileJsonFile, importProfileJsonFile } from '../../services/ipcClient';
 import { createDefaultLocalProfile, useAppStore } from '../../store/useAppStore';
 
 export const ProfilesPage: React.FC = () => {
@@ -29,32 +30,26 @@ export const ProfilesPage: React.FC = () => {
     setPage('mapping');
   };
 
-  const handleExport = () => {
-    const blob = new Blob([JSON.stringify(editingProfile, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${editingProfile.id}.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExport = async () => {
+    try {
+      await exportProfileJsonFile(`${editingProfile.id}.openmapper.json`, JSON.stringify(editingProfile, null, 2));
+    } catch {
+      // ignore
+    }
   };
 
-  const handleImport = (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-    const reader = new FileReader();
-    reader.onload = () => {
-      try {
-        const parsed = JSON.parse(String(reader.result));
-        if (parsed.schema_version === 1 && parsed.id && parsed.layers) {
-          setEditingProfile(parsed);
-          applyEditingProfile();
-        }
-      } catch {
-        // invalid json
+  const handleImportFromDialog = async () => {
+    try {
+      const content = await importProfileJsonFile();
+      if (!content) return;
+      const parsed = JSON.parse(content);
+      if (parsed.schema_version === 1 && parsed.id && parsed.layers) {
+        setEditingProfile(parsed);
+        applyEditingProfile();
       }
-    };
-    reader.readAsText(file);
+    } catch {
+      // invalid json
+    }
   };
 
   return (
@@ -76,14 +71,16 @@ export const ProfilesPage: React.FC = () => {
             onClick={handleExport}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-obsidian-800 px-3 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/50"
           >
-            <Download className="h-3.5 w-3.5" />
+            <Upload className="h-3.5 w-3.5" />
             {t('profiles.exportActive')}
           </button>
-          <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-lg border border-slate-700 bg-obsidian-800 px-3 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/50">
-            <Upload className="h-3.5 w-3.5" />
+          <button
+            onClick={handleImportFromDialog}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-obsidian-800 px-3 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/50"
+          >
+            <Download className="h-3.5 w-3.5" />
             {t('profiles.importJson')}
-            <input type="file" accept=".json" onChange={handleImport} className="hidden" />
-          </label>
+          </button>
         </div>
       </div>
 

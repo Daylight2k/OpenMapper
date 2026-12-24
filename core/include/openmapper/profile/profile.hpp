@@ -137,8 +137,8 @@ struct StickMapping {
     std::string key_left = "A";
     std::string key_right = "D";
     float key_threshold = 0.35f; // deflection threshold [0..1] for Keyboard mode
-    bool haptic_feedback = false; // subtle rumble proportional to stick deflection (e.g. RS mouse glide)
-    float haptic_strength = 0.25f; // [0.0..1.0] max rumble intensity
+    bool haptic_feedback = false; // organic XY mouse micro-jitter/deviation in Mouse mode (breaks robotic straight lines)
+    float haptic_strength = 0.25f; // [0.0..1.0] XY mouse deviation intensity
     analog::FlickStickConfig flick_stick{};
 };
 

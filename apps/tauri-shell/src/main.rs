@@ -167,6 +167,94 @@ struct OpenFileNameW {
 #[link(name = "comdlg32")]
 extern "system" {
     fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+    fn GetSaveFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+}
+
+fn open_json_file_dialog() -> Option<String> {
+    let filter: Vec<u16> = "OpenMapper Profile (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Nhập hồ sơ OpenMapper (.json)\0".encode_utf16().collect();
+    let mut file_buf = vec![0u16; 1024];
+
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: 0,
+        h_instance: 0,
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: 0x0000_1808, // OFN_PATHMUSTEXIST | OFN_FILEMUSTEXIST | OFN_NOCHANGEDIR
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: 0,
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    if unsafe { GetOpenFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let path = String::from_utf16_lossy(&file_buf[..len]);
+    if path.is_empty() { None } else { Some(path) }
+}
+
+fn save_json_file_dialog(default_name: &str) -> Option<String> {
+    let filter: Vec<u16> = "OpenMapper Profile (*.json)\0*.json\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Xuất hồ sơ OpenMapper (.json)\0".encode_utf16().collect();
+    let def_ext: Vec<u16> = "json\0".encode_utf16().collect();
+    let mut file_buf = vec![0u16; 1024];
+    let init: Vec<u16> = default_name.encode_utf16().take(240).collect();
+    for (i, ch) in init.iter().enumerate() {
+        file_buf[i] = *ch;
+    }
+
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: 0,
+        h_instance: 0,
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: 0x0000_000A, // OFN_OVERWRITEPROMPT | OFN_NOCHANGEDIR
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: def_ext.as_ptr(),
+        l_cust_data: 0,
+        lpfn_hook: 0,
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    if unsafe { GetSaveFileNameW(&mut ofn) } == 0 {
+        return None;
+    }
+    let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let path = String::from_utf16_lossy(&file_buf[..len]);
+    if path.is_empty() { None } else { Some(path) }
 }
 
 fn open_exe_file_dialog() -> Option<String> {
@@ -375,6 +463,41 @@ async fn pick_game_executable() -> Result<Option<String>, String> {
 }
 
 #[tauri::command]
+async fn export_profile_json_file(
+    default_filename: String,
+    json_content: String,
+) -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = save_json_file_dialog(&default_filename) else {
+            return Ok(None);
+        };
+        std::fs::write(&path, json_content.as_bytes())
+            .map_err(|e| format!("Không thể ghi file JSON: {e}"))?;
+        Ok(Some(path))
+    })
+    .await
+    .map_err(|e| format!("Export task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn import_profile_json_file() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        let Some(path) = open_json_file_dialog() else {
+            return Ok(None);
+        };
+        let meta = std::fs::metadata(&path).map_err(|e| format!("Không thể đọc file: {e}"))?;
+        if meta.len() > 512 * 1024 {
+            return Err("File JSON vượt quá giới hạn 512 KB.".to_string());
+        }
+        let text = std::fs::read_to_string(&path)
+            .map_err(|e| format!("Không thể đọc nội dung JSON: {e}"))?;
+        Ok(Some(text))
+    })
+    .await
+    .map_err(|e| format!("Import task failed: {e}"))?
+}
+
+#[tauri::command]
 fn open_external_url(url: String) -> Result<(), String> {
     if !url.starts_with("https://") {
         return Err("Only https:// URLs are allowed.".to_string());
@@ -551,6 +674,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             core_ipc_command,
             pick_game_executable,
+            export_profile_json_file,
+            import_profile_json_file,
             open_external_url,
             hide_to_tray,
             quit_app,

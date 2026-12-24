@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, ClipboardPaste, Copy, Download, FileText, Share2, Upload, X } from 'lucide-react';
+import { exportProfileJsonFile, importProfileJsonFile } from '../services/ipcClient';
 import {
   decodeShareInput,
   encodeShareCode,
@@ -22,7 +23,8 @@ export const ShareProfileModal: React.FC<ShareProfileModalProps> = ({
   const { editingProfile, setEditingProfile, applyEditingProfile, setPage } = useAppStore();
 
   const [tab, setTab] = useState<'share' | 'import'>(initialTab);
-  const [copiedType, setCopiedType] = useState<'code' | 'summary' | null>(null);
+  const [copiedType, setCopiedType] = useState<'code' | 'summary' | 'json' | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
   const [importText, setImportText] = useState('');
   const [importError, setImportError] = useState<string | null>(null);
   const [previewProfile, setPreviewProfile] = useState<Profile | null>(null);
@@ -41,14 +43,32 @@ export const ShareProfileModal: React.FC<ShareProfileModalProps> = ({
     }
   };
 
-  const handleDownloadJson = () => {
-    const blob = new Blob([JSON.stringify(editingProfile, null, 2)], { type: 'application/json' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `${editingProfile.id}.openmapper.json`;
-    a.click();
-    URL.revokeObjectURL(url);
+  const handleExportJson = async () => {
+    setExportError(null);
+    try {
+      const saved = await exportProfileJsonFile(
+        `${editingProfile.id}.openmapper.json`,
+        JSON.stringify(editingProfile, null, 2)
+      );
+      if (saved) {
+        setCopiedType('json');
+        setTimeout(() => setCopiedType(null), 2500);
+      }
+    } catch (err) {
+      setExportError(err instanceof Error ? err.message : String(err));
+    }
+  };
+
+  const handleImportJsonFile = async () => {
+    setImportError(null);
+    try {
+      const content = await importProfileJsonFile();
+      if (content) {
+        handleImportChange(content);
+      }
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : String(err));
+    }
   };
 
   const handleImportChange = (val: string) => {
@@ -116,8 +136,8 @@ export const ShareProfileModal: React.FC<ShareProfileModalProps> = ({
               tab === 'share' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Share2 className="h-3.5 w-3.5" />
-            Chia sẻ Profile hiện tại
+            <Upload className="h-3.5 w-3.5" />
+            Chia sẻ / Xuất Profile
           </button>
           <button
             onClick={() => setTab('import')}
@@ -125,8 +145,8 @@ export const ShareProfileModal: React.FC<ShareProfileModalProps> = ({
               tab === 'import' ? 'bg-cyan-500/20 text-cyan-300' : 'text-slate-400 hover:text-white'
             }`}
           >
-            <Upload className="h-3.5 w-3.5" />
-            Nhập từ mã chia sẻ
+            <Download className="h-3.5 w-3.5" />
+            Nhận / Nhập Profile
           </button>
         </div>
 
@@ -167,28 +187,42 @@ export const ShareProfileModal: React.FC<ShareProfileModalProps> = ({
                   {copiedType === 'summary' ? 'Đã copy bảng phím!' : 'Copy Bảng Phím'}
                 </button>
                 <button
-                  onClick={handleDownloadJson}
+                  onClick={handleExportJson}
                   className="inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-700 bg-obsidian-800 px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/50"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  Tải .JSON
+                  {copiedType === 'json' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Upload className="h-3.5 w-3.5" />}
+                  {copiedType === 'json' ? 'Đã xuất .JSON!' : 'Xuất file .JSON'}
                 </button>
               </div>
+              {exportError && (
+                <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-2.5 text-xs text-rose-300">
+                  {exportError}
+                </div>
+              )}
             </>
           ) : (
             <>
               <div>
-                <div className="flex items-center justify-between">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <label className="text-xs font-medium text-slate-300">
-                    Dán mã <span className="font-mono text-cyan-300">OM2:...</span> hoặc JSON profile được chia sẻ:
+                    Dán mã <span className="font-mono text-cyan-300">OM2:...</span> hoặc chọn file JSON:
                   </label>
-                  <button
-                    onClick={handlePasteClipboard}
-                    className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
-                  >
-                    <ClipboardPaste className="h-3.5 w-3.5" />
-                    Dán từ Clipboard
-                  </button>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      onClick={handleImportJsonFile}
+                      className="inline-flex items-center gap-1 rounded-md border border-cyan-500/40 bg-cyan-500/15 px-2.5 py-1 text-[11px] font-medium text-cyan-200 hover:bg-cyan-500/25"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Nhập từ file .JSON
+                    </button>
+                    <button
+                      onClick={handlePasteClipboard}
+                      className="inline-flex items-center gap-1 rounded-md border border-emerald-500/40 bg-emerald-500/15 px-2.5 py-1 text-[11px] font-medium text-emerald-300 hover:bg-emerald-500/25"
+                    >
+                      <ClipboardPaste className="h-3.5 w-3.5" />
+                      Dán Clipboard
+                    </button>
+                  </div>
                 </div>
                 <textarea
                   rows={4}

@@ -126,6 +126,30 @@ export async function pickGameExecutable(): Promise<string | null> {
   return invoke<string | null>('pick_game_executable');
 }
 
+export async function exportProfileJsonFile(defaultFilename: string, jsonContent: string): Promise<string | null> {
+  if (!isTauri()) {
+    const blob = new Blob([jsonContent], { type: 'application/json' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = defaultFilename;
+    a.click();
+    URL.revokeObjectURL(url);
+    return defaultFilename;
+  }
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string | null>('export_profile_json_file', {
+    defaultFilename,
+    jsonContent,
+  });
+}
+
+export async function importProfileJsonFile(): Promise<string | null> {
+  if (!isTauri()) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string | null>('import_profile_json_file');
+}
+
 export async function openExternalUrl(url: string): Promise<void> {
   if (!isTauri()) {
     window.open(url, '_blank', 'noopener,noreferrer');

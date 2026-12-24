@@ -260,12 +260,8 @@ TEST(M4ControllerCompatibilityTest, RightStickHapticFeedbackScalesWithDeflection
     RecordingSink sink;
     MappingEngine engine(sink);
 
-    float last_left = -1.0f;
-    float last_right = -1.0f;
     int haptic_calls = 0;
-    engine.setHapticCallback([&](float l, float r) {
-        last_left = l;
-        last_right = r;
+    engine.setHapticCallback([&](float, float) {
         haptic_calls++;
     });
 
@@ -292,27 +288,29 @@ TEST(M4ControllerCompatibilityTest, RightStickHapticFeedbackScalesWithDeflection
 
     ASSERT_TRUE(engine.applyProfile(parsed.value()).hasValue());
 
-    // Gentle RS tilt -> high-frequency right motor active, low-frequency left motor 0
+    // Pure horizontal RS tilt -> organic XY mouse deviation (non-zero Y wobble) without physical controller rumble
     ControllerState f{};
-    f.right_stick = {0.40f, 0.0f};
-    f.timestamp_ns = 10'000'000ULL;
-    engine.processFrame(f);
-    EXPECT_GT(last_right, 0.0f);
-    EXPECT_FLOAT_EQ(last_left, 0.0f);
-    const float gentle_right = last_right;
-
-    // Full RS tilt after >= 16ms -> stronger right motor + outer-edge left motor feedback
     f.right_stick = {1.0f, 0.0f};
-    f.timestamp_ns = 40'000'000ULL;
-    engine.processFrame(f);
-    EXPECT_GT(last_right, gentle_right);
-    EXPECT_GT(last_left, 0.0f);
+    int32_t max_abs_dy = 0;
+    for (int i = 1; i <= 50; ++i) {
+        const int32_t prev_dy = sink.total_dy;
+        f.timestamp_ns = static_cast<uint64_t>(i) * 4'000'000ULL;
+        engine.processFrame(f);
+        max_abs_dy = std::max(max_abs_dy, std::abs(sink.total_dy - prev_dy));
+    }
+    EXPECT_GT(sink.total_dx, 0);
+    EXPECT_GT(max_abs_dy, 0);
+    EXPECT_EQ(haptic_calls, 0);
 
-    // Return to center -> immediate rumble stop (0, 0)
+    // Return to center -> immediate stop (no idle mouse drift)
+    const int32_t dx_at_stop = sink.total_dx;
+    const int32_t dy_at_stop = sink.total_dy;
     f.right_stick = {0.0f, 0.0f};
-    f.timestamp_ns = 50'000'000ULL;
-    engine.processFrame(f);
-    EXPECT_FLOAT_EQ(last_left, 0.0f);
-    EXPECT_FLOAT_EQ(last_right, 0.0f);
-    EXPECT_GE(haptic_calls, 3);
+    for (int i = 51; i <= 60; ++i) {
+        f.timestamp_ns = static_cast<uint64_t>(i) * 4'000'000ULL;
+        engine.processFrame(f);
+    }
+    EXPECT_EQ(sink.total_dx, dx_at_stop);
+    EXPECT_EQ(sink.total_dy, dy_at_stop);
+    EXPECT_EQ(haptic_calls, 0);
 }

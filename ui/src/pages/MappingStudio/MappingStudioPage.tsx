@@ -883,61 +883,61 @@ export const MappingStudioPage: React.FC = () => {
                       )}
 
                       {stick.output_mode === 'Mouse' && (
-                        <div className="flex items-center gap-2 text-[10px] text-slate-400">
-                          <span>{t('mapping.speed')}</span>
-                          <input
-                            type="range"
-                            min={1}
-                            max={30}
-                            step={1}
-                            value={stick.mouse_speed}
-                            onChange={(e) =>
-                              updateStickMapping(stickKey, { mouse_speed: Number(e.target.value) })
-                            }
-                            className="h-1 flex-1 accent-cyan-500"
-                          />
-                          <span className="w-6 text-right font-mono text-slate-200">{stick.mouse_speed}</span>
-                        </div>
-                      )}
-
-                      {stickKey === 'RIGHT_STICK' && (
-                        <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
-                          <label className="flex cursor-pointer items-center justify-between text-[10px] text-slate-300">
-                            <span>{t('mapping.hapticGlide')}</span>
+                        <>
+                          <div className="flex items-center gap-2 text-[10px] text-slate-400">
+                            <span>{t('mapping.speed')}</span>
                             <input
-                              type="checkbox"
-                              checked={Boolean(stick.haptic_feedback)}
+                              type="range"
+                              min={1}
+                              max={30}
+                              step={1}
+                              value={stick.mouse_speed}
                               onChange={(e) =>
-                                updateStickMapping(stickKey, {
-                                  haptic_feedback: e.target.checked,
-                                  haptic_strength: stick.haptic_strength ?? 0.25,
-                                })
+                                updateStickMapping(stickKey, { mouse_speed: Number(e.target.value) })
                               }
-                              className="h-3.5 w-3.5 accent-cyan-500"
+                              className="h-1 flex-1 accent-cyan-500"
                             />
-                          </label>
-                          {stick.haptic_feedback && (
-                            <div className="flex items-center gap-2 text-[10px] text-slate-400">
-                              <span>{t('mapping.rumble')}</span>
+                            <span className="w-6 text-right font-mono text-slate-200">{stick.mouse_speed}</span>
+                          </div>
+
+                          <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
+                            <label className="flex cursor-pointer items-center justify-between text-[10px] text-slate-300">
+                              <span>{t('mapping.hapticGlide')}</span>
                               <input
-                                type="range"
-                                min={5}
-                                max={100}
-                                step={5}
-                                value={Math.round((stick.haptic_strength ?? 0.25) * 100)}
+                                type="checkbox"
+                                checked={Boolean(stick.haptic_feedback)}
                                 onChange={(e) =>
                                   updateStickMapping(stickKey, {
-                                    haptic_strength: Number(e.target.value) / 100,
+                                    haptic_feedback: e.target.checked,
+                                    haptic_strength: stick.haptic_strength ?? 0.25,
                                   })
                                 }
-                                className="h-1 flex-1 accent-cyan-500"
+                                className="h-3.5 w-3.5 accent-cyan-500"
                               />
-                              <span className="w-8 text-right font-mono text-slate-200">
-                                {Math.round((stick.haptic_strength ?? 0.25) * 100)}%
-                              </span>
-                            </div>
-                          )}
-                        </div>
+                            </label>
+                            {stick.haptic_feedback && (
+                              <div className="flex items-center gap-2 text-[10px] text-slate-400">
+                                <span>{t('mapping.rumble')}</span>
+                                <input
+                                  type="range"
+                                  min={5}
+                                  max={100}
+                                  step={5}
+                                  value={Math.round((stick.haptic_strength ?? 0.25) * 100)}
+                                  onChange={(e) =>
+                                    updateStickMapping(stickKey, {
+                                      haptic_strength: Number(e.target.value) / 100,
+                                    })
+                                  }
+                                  className="h-1 flex-1 accent-cyan-500"
+                                />
+                                <span className="w-8 text-right font-mono text-slate-200">
+                                  {Math.round((stick.haptic_strength ?? 0.25) * 100)}%
+                                </span>
+                              </div>
+                            )}
+                          </div>
+                        </>
                       )}
                     </div>
                   );

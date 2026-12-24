@@ -155,6 +155,10 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
         last_seen_snapshot_ = compiled.get();
         mouse_frac_x_ = 0.0f;
         mouse_frac_y_ = 0.0f;
+        mouse_jitter_time_sec_ = 0.0f;
+        mouse_jitter_last_ns_ = 0;
+        mouse_jitter_lat_ = 0.0f;
+        mouse_jitter_ax_ = 0.0f;
         left_stick_smoother_.reset();
         right_stick_smoother_.reset();
         flick_stick_.reset();
@@ -226,6 +230,10 @@ void MappingEngine::resetRuntimeStateLocked() {
     for (auto& gs : group_states_) gs.reset();
     mouse_frac_x_ = 0.0f;
     mouse_frac_y_ = 0.0f;
+    mouse_jitter_time_sec_ = 0.0f;
+    mouse_jitter_last_ns_ = 0;
+    mouse_jitter_lat_ = 0.0f;
+    mouse_jitter_ax_ = 0.0f;
     left_stick_smoother_.reset();
     right_stick_smoother_.reset();
     flick_stick_.reset();
@@ -438,27 +446,19 @@ void MappingEngine::processFrame(const ControllerState& state) {
         }
     };
 
-    float desired_haptic_left = 0.0f;
-    float desired_haptic_right = 0.0f;
-    bool any_stick_haptic_enabled = false;
+    // Stick -> Keyboard (WASD / directional keys), Mouse (sub-pixel accumulated + optional organic XY jitter), FlickStick, or VirtualStick
+    auto nextJitterNoise = [&]() -> float {
+        uint32_t x = mouse_jitter_rng_;
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        mouse_jitter_rng_ = (x != 0u) ? x : 0x9E3779B9u;
+        // Map to [-1.0f, 1.0f]
+        return (static_cast<float>(mouse_jitter_rng_ & 0xFFFFu) / 32767.5f) - 1.0f;
+    };
 
-    // Stick -> Keyboard (WASD / directional keys), Mouse (sub-pixel accumulated), FlickStick, or VirtualStick
     auto applyStick = [&](const StickState& raw_stick, const profile::StickMapping& sm, const CompiledStickKeys& vks, analog::StickSmoother& smoother, bool is_left) {
         const auto processed = smoother.update(analog::processStick(raw_stick, sm.config), sm.config.smoothing);
-
-        if (sm.haptic_feedback && sm.haptic_strength > 0.0f) {
-            any_stick_haptic_enabled = true;
-            const float mag = std::clamp(std::hypot(processed.x, processed.y), 0.0f, 1.0f);
-            if (mag > 0.0f) {
-                const float strength = std::clamp(sm.haptic_strength, 0.0f, 1.0f);
-                // High-frequency motor (right) scales smoothly across full deflection for mouse-glide feel;
-                // Low-frequency motor (left) adds subtle outer-edge tactile resistance above 60% deflection.
-                const float right_m = mag * strength;
-                const float left_m = (mag > 0.6f) ? ((mag - 0.6f) / 0.4f) * strength * 0.35f : 0.0f;
-                desired_haptic_right = std::max(desired_haptic_right, right_m);
-                desired_haptic_left = std::max(desired_haptic_left, left_m);
-            }
-        }
 
         if (sm.output_mode == profile::StickOutputMode::None) return;
         if (sm.output_mode == profile::StickOutputMode::Keyboard) {
@@ -471,10 +471,57 @@ void MappingEngine::processFrame(const ControllerState& state) {
             if (processed.x == 0.0f && processed.y == 0.0f) {
                 mouse_frac_x_ = 0.0f;
                 mouse_frac_y_ = 0.0f;
+                mouse_jitter_last_ns_ = state.timestamp_ns;
                 return;
             }
-            mouse_frac_x_ += processed.x * sm.mouse_speed;
-            mouse_frac_y_ += -processed.y * sm.mouse_speed;
+            float vx = processed.x * sm.mouse_speed;
+            float vy = -processed.y * sm.mouse_speed;
+
+            if (sm.haptic_feedback && sm.haptic_strength > 0.0f) {
+                const float speed = std::hypot(vx, vy);
+                if (speed > 0.0001f) {
+                    float dt_sec = 0.004f;
+                    if (mouse_jitter_last_ns_ > 0 && state.timestamp_ns > mouse_jitter_last_ns_) {
+                        dt_sec = std::clamp(
+                            static_cast<float>(state.timestamp_ns - mouse_jitter_last_ns_) * 1e-9f,
+                            0.0005f,
+                            0.05f);
+                    }
+                    mouse_jitter_last_ns_ = state.timestamp_ns;
+                    mouse_jitter_time_sec_ += dt_sec;
+                    if (mouse_jitter_time_sec_ > 1000.0f) {
+                        mouse_jitter_time_sec_ -= 1000.0f;
+                    }
+
+                    // Smooth micro-noise (EMA) combined with incommensurate low-frequency waves
+                    // so stick-to-mouse trajectories gently weave instead of moving in a robotic straight line.
+                    const float alpha = std::clamp(dt_sec * 18.0f, 0.05f, 0.5f);
+                    mouse_jitter_lat_ += (nextJitterNoise() - mouse_jitter_lat_) * alpha;
+                    mouse_jitter_ax_  += (nextJitterNoise() - mouse_jitter_ax_)  * alpha;
+
+                    const float lateral_wave =
+                        0.55f * std::sin(mouse_jitter_time_sec_ * 9.3f + 0.7f) +
+                        0.30f * std::sin(mouse_jitter_time_sec_ * 21.7f + 2.1f) +
+                        0.15f * mouse_jitter_lat_;
+                    const float axial_wave =
+                        0.60f * std::sin(mouse_jitter_time_sec_ * 7.1f + 1.4f) +
+                        0.40f * mouse_jitter_ax_;
+
+                    const float strength = std::clamp(sm.haptic_strength, 0.0f, 1.0f);
+                    const float inv_speed = 1.0f / speed;
+                    const float perp_x = -vy * inv_speed;
+                    const float perp_y =  vx * inv_speed;
+
+                    const float lateral_offset = lateral_wave * speed * strength * 0.45f;
+                    const float axial_scale = 1.0f + axial_wave * strength * 0.18f;
+
+                    vx = vx * axial_scale + perp_x * lateral_offset;
+                    vy = vy * axial_scale + perp_y * lateral_offset;
+                }
+            }
+
+            mouse_frac_x_ += vx;
+            mouse_frac_y_ += vy;
             const int32_t dx = static_cast<int32_t>(std::trunc(mouse_frac_x_));
             const int32_t dy = static_cast<int32_t>(std::trunc(mouse_frac_y_));
             mouse_frac_x_ -= static_cast<float>(dx);
@@ -528,31 +575,11 @@ void MappingEngine::processFrame(const ControllerState& state) {
         }
     }
 
-    if (on_haptic_) {
-        if (desired_haptic_left > 0.0f || desired_haptic_right > 0.0f) {
-            constexpr uint64_t kHapticIntervalNs = 16'000'000ULL; // ~60Hz haptic update
-            const bool delta_significant =
-                std::abs(desired_haptic_left - last_haptic_left_) >= 0.02f ||
-                std::abs(desired_haptic_right - last_haptic_right_) >= 0.02f;
-            if (!haptic_active_ || (delta_significant && (state.timestamp_ns - last_haptic_ns_ >= kHapticIntervalNs))) {
-                on_haptic_(desired_haptic_left, desired_haptic_right);
-                haptic_active_ = true;
-                last_haptic_left_ = desired_haptic_left;
-                last_haptic_right_ = desired_haptic_right;
-                last_haptic_ns_ = state.timestamp_ns;
-            }
-        } else if (haptic_active_ && any_stick_haptic_enabled) {
-            on_haptic_(0.0f, 0.0f);
-            haptic_active_ = false;
-            last_haptic_left_ = 0.0f;
-            last_haptic_right_ = 0.0f;
-            last_haptic_ns_ = state.timestamp_ns;
-        } else if (haptic_active_) {
-            on_haptic_(0.0f, 0.0f);
-            haptic_active_ = false;
-            last_haptic_left_ = 0.0f;
-            last_haptic_right_ = 0.0f;
-        }
+    if (on_haptic_ && haptic_active_) {
+        on_haptic_(0.0f, 0.0f);
+        haptic_active_ = false;
+        last_haptic_left_ = 0.0f;
+        last_haptic_right_ = 0.0f;
     }
 
     for (size_t i = 0; i < bound_vk_count; ++i) {

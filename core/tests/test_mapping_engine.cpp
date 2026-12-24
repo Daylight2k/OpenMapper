@@ -28,6 +28,7 @@ public:
     void moveMouseRelative(int32_t dx, int32_t dy) override {
         total_dx += dx;
         total_dy += dy;
+        abs_dy_sum += std::abs(dy);
     }
 
     void releaseAllOwned() override {
@@ -44,6 +45,7 @@ public:
     std::unordered_set<uint8_t> held_mouse;
     int32_t total_dx = 0;
     int32_t total_dy = 0;
+    int32_t abs_dy_sum = 0;
     int release_all_calls = 0;
 };
 
@@ -135,4 +137,57 @@ TEST(CoreEngineShutdownTest, ShutdownIpcReturnsAckReleasesResourcesAndRejectsFur
     EXPECT_TRUE(after.contains("__error"));
 
     std::filesystem::remove_all(tmp_dir, ec);
+}
+
+TEST(MappingEngineTest, StickMouseOrganicXYJitterDeviatesWithoutRumble) {
+    MockOutputSink sink;
+    MappingEngine engine(sink);
+
+    int rumble_calls = 0;
+    engine.setHapticCallback([&](float, float) { rumble_calls++; });
+
+    // 1. Disabled -> pure horizontal stick deflection produces dead-straight X movement (abs_dy_sum == 0)
+    Profile straight_prof = createDefaultDesktopProfile();
+    straight_prof.layers[0].right_stick.output_mode = StickOutputMode::Mouse;
+    straight_prof.layers[0].right_stick.mouse_speed = 12.0f;
+    straight_prof.layers[0].right_stick.haptic_feedback = false;
+    ASSERT_TRUE(engine.applyProfile(straight_prof).hasValue());
+
+    ControllerState frame{};
+    frame.right_stick = {1.0f, 0.0f};
+    for (int i = 1; i <= 40; ++i) {
+        frame.timestamp_ns = static_cast<uint64_t>(i) * 4'000'000ULL;
+        engine.processFrame(frame);
+    }
+    EXPECT_GT(sink.total_dx, 0);
+    EXPECT_EQ(sink.abs_dy_sum, 0);
+    EXPECT_EQ(rumble_calls, 0);
+
+    // 2. Enabled -> pure horizontal stick deflection introduces organic Y deviation, still zero controller rumble
+    sink.total_dx = 0;
+    sink.total_dy = 0;
+    sink.abs_dy_sum = 0;
+    Profile jitter_prof = straight_prof;
+    jitter_prof.layers[0].right_stick.haptic_feedback = true;
+    jitter_prof.layers[0].right_stick.haptic_strength = 0.5f;
+    ASSERT_TRUE(engine.applyProfile(jitter_prof).hasValue());
+
+    for (int i = 1; i <= 60; ++i) {
+        frame.timestamp_ns = static_cast<uint64_t>(i) * 4'000'000ULL;
+        engine.processFrame(frame);
+    }
+    EXPECT_GT(sink.total_dx, 0);
+    EXPECT_GT(sink.abs_dy_sum, 0);
+    EXPECT_EQ(rumble_calls, 0);
+
+    // 3. Centered stick -> zero movement (no idle drift)
+    sink.total_dx = 0;
+    sink.abs_dy_sum = 0;
+    frame.right_stick = {0.0f, 0.0f};
+    for (int i = 61; i <= 80; ++i) {
+        frame.timestamp_ns = static_cast<uint64_t>(i) * 4'000'000ULL;
+        engine.processFrame(frame);
+    }
+    EXPECT_EQ(sink.total_dx, 0);
+    EXPECT_EQ(sink.abs_dy_sum, 0);
 }

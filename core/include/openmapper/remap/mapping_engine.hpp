@@ -112,6 +112,11 @@ private:
     const CompiledSnapshot* last_seen_snapshot_ = nullptr;
     float mouse_frac_x_ = 0.0f;
     float mouse_frac_y_ = 0.0f;
+    float mouse_jitter_time_sec_ = 0.0f;
+    uint64_t mouse_jitter_last_ns_ = 0;
+    uint32_t mouse_jitter_rng_ = 0x9E3779B9u;
+    float mouse_jitter_lat_ = 0.0f;
+    float mouse_jitter_ax_ = 0.0f;
     analog::StickSmoother left_stick_smoother_{};
     analog::StickSmoother right_stick_smoother_{};
     analog::FlickStickProcessor flick_stick_{};
