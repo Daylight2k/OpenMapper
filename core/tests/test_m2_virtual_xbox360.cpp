@@ -249,3 +249,57 @@ TEST(M2VirtualXbox360Test, DefaultVigemBackendReportsGracefulStatusWithoutCrashi
         EXPECT_FALSE(backend->isConnected());
     }
 }
+
+TEST(M2VirtualXbox360Test, HidHideRecoverPreservesManifestWhenDriverWriteFails) {
+    class FailingRecoverDriver final : public hidhide::IHidHideDriverClient {
+    public:
+        bool isDriverPresent() const noexcept override { return true; }
+        Result<std::vector<std::wstring>> getWhitelist() const override { return Result<std::vector<std::wstring>>::ok(whitelist); }
+        Result<void> setWhitelist(const std::vector<std::wstring>& entries) override {
+            whitelist = entries;
+            return Result<void>::ok();
+        }
+        Result<std::vector<std::wstring>> getBlacklist() const override { return Result<std::vector<std::wstring>>::ok(blacklist); }
+        Result<void> setBlacklist(const std::vector<std::wstring>& entries) override {
+            if (fail_next_set_blacklist) {
+                return Result<void>::err("IOCTL_FAILED", "Simulated driver write failure");
+            }
+            blacklist = entries;
+            return Result<void>::ok();
+        }
+        Result<bool> getActive() const override { return Result<bool>::ok(active); }
+        Result<void> setActive(bool a) override { active = a; return Result<void>::ok(); }
+        Result<std::wstring> currentProcessNtPath() const override {
+            return Result<std::wstring>::ok(L"\\Device\\HarddiskVolume3\\OpenMapper\\openmapper-core.exe");
+        }
+
+        std::vector<std::wstring> whitelist;
+        std::vector<std::wstring> blacklist;
+        bool active = false;
+        bool fail_next_set_blacklist = false;
+    };
+
+    const auto tmp = std::filesystem::temp_directory_path() / "openmapper_test_hidhide_fail_recover.json";
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+
+    auto mock = std::make_unique<FailingRecoverDriver>();
+    auto* raw = mock.get();
+    hidhide::HidHideManager hh(tmp, std::move(mock));
+
+    ASSERT_TRUE(hh.hideDevice("HID\\VID_054C&PID_0CE6\\KEEP_ME", true).hasValue());
+    ASSERT_EQ(hh.status().owned_hidden_devices.size(), 1u);
+
+    // Simulate driver IOCTL failure during recovery -> manifest MUST NOT be wiped!
+    raw->fail_next_set_blacklist = true;
+    EXPECT_EQ(hh.recoverAllOwned(), 0u);
+    EXPECT_EQ(hh.status().owned_hidden_devices.size(), 1u);
+
+    // Subsequent retry succeeds -> now manifest is cleanly cleared!
+    raw->fail_next_set_blacklist = false;
+    EXPECT_EQ(hh.recoverAllOwned(), 1u);
+    EXPECT_TRUE(hh.status().owned_hidden_devices.empty());
+    EXPECT_TRUE(raw->blacklist.empty());
+
+    std::filesystem::remove(tmp, ec);
+}

@@ -13,6 +13,7 @@ add_library(openmapper_core STATIC
     src/layer/layer_manager.cpp
     src/macro_engine/macro_runner.cpp
     src/game_monitor/game_library.cpp
+    src/game_monitor/auto_switch_coordinator.cpp
     src/game_monitor/foreground_monitor.cpp
     src/output/keyboard_mouse_output.cpp
     src/virtual_device/xbox360_report.cpp
@@ -64,6 +65,7 @@ if(OPENMAPPER_BUILD_TESTS)
         tests/test_m3_advanced_mapping.cpp
         tests/test_m4_controller_compatibility.cpp
         tests/test_m5_analog_sensors.cpp
+        tests/test_m6_profile_automation.cpp
     )
 
     target_link_libraries(openmapper_tests

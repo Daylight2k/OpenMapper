@@ -519,6 +519,48 @@ nlohmann::json CoreEngine::handleIpcCommand(const std::string& command, const nl
         if (!res) return {{"__error", res.error().message}};
         return {{"deleted", true}};
     }
+    if (command == "duplicate_profile") {
+        auto res = profile_store_.duplicateProfile(
+            payload.value("source_id", std::string()),
+            payload.value("new_id", std::string()),
+            payload.value("new_name", std::string())
+        );
+        if (!res) return {{"__error", res.error().message}};
+        return {{"profile", profile::toJson(res.value())}};
+    }
+    if (command == "backup_profile") {
+        auto res = profile_store_.createBackup(payload.value("profile_id", std::string()));
+        if (!res) return {{"__error", res.error().message}};
+        return {{"backup_path", res.value().string()}};
+    }
+    if (command == "restore_profile_backup") {
+        auto res = profile_store_.restoreBackup(payload.value("profile_id", std::string()));
+        if (!res) return {{"__error", res.error().message}};
+        return {{"profile", profile::toJson(res.value())}};
+    }
+    if (command == "search_profiles") {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& s : profile_store_.searchProfiles(
+                 payload.value("query", std::string()),
+                 payload.value("tag", std::string()))) {
+            arr.push_back({
+                {"id", s.id},
+                {"name", s.name},
+                {"controller_family", std::string(toString(s.controller_family))},
+                {"layer_count", s.layer_count},
+                {"mapping_count", s.mapping_count},
+                {"tags", s.tags}
+            });
+        }
+        return {{"profiles", arr}};
+    }
+    if (command == "detect_profile_conflicts") {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& c : profile_store_.detectConflicts()) {
+            arr.push_back({{"executable", c.executable}, {"profile_ids", c.profile_ids}});
+        }
+        return {{"conflicts", arr}};
+    }
     if (command == "apply_profile") {
         if (!payload.contains("profile")) return {{"__error", "Missing profile field."}};
         auto parsed = profile::fromJson(payload["profile"]);

@@ -157,6 +157,7 @@ struct Profile {
     std::string id;
     std::string name;
     std::vector<std::string> game_executables;
+    std::vector<std::string> tags;
     ControllerFamily controller_family = ControllerFamily::Xbox;
     OutputMode output_mode = OutputMode::KeyboardMouse;
     VirtualControllerType virtual_type = VirtualControllerType::None;
@@ -171,6 +172,12 @@ struct ProfileSummary {
     OutputMode output_mode = OutputMode::KeyboardMouse;
     size_t layer_count = 0;
     size_t mapping_count = 0;
+    std::vector<std::string> tags;
+};
+
+struct ProfileConflict {
+    std::string executable;
+    std::vector<std::string> profile_ids;
 };
 
 struct ValidationReport {
@@ -180,8 +187,10 @@ struct ValidationReport {
 };
 
 nlohmann::json toJson(const Profile& profile);
+Result<nlohmann::json> migrateProfileJson(const nlohmann::json& raw_json);
 Result<Profile> fromJson(const nlohmann::json& j);
 ValidationReport validateProfile(const Profile& profile);
+std::vector<ProfileConflict> detectProfileConflicts(const std::vector<Profile>& profiles);
 Profile createDefaultDesktopProfile();
 
 class ProfileStore {
@@ -189,9 +198,14 @@ public:
     explicit ProfileStore(std::filesystem::path directory);
 
     std::vector<ProfileSummary> listProfiles() const;
+    std::vector<ProfileSummary> searchProfiles(std::string_view query, std::string_view tag = {}) const;
     Result<Profile> loadProfile(const std::string& id) const;
     Result<ValidationReport> saveProfile(const Profile& profile);
     Result<void> deleteProfile(const std::string& id);
+    Result<Profile> duplicateProfile(const std::string& source_id, const std::string& new_id, const std::string& new_name);
+    Result<std::filesystem::path> createBackup(const std::string& id) const;
+    Result<Profile> restoreBackup(const std::string& id);
+    std::vector<ProfileConflict> detectConflicts() const;
 
     const std::filesystem::path& directory() const noexcept { return dir_; }
 

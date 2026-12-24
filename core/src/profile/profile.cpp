@@ -478,6 +478,7 @@ nlohmann::json toJson(const Profile& p) {
         {"id", p.id},
         {"name", p.name},
         {"game_executables", p.game_executables},
+        {"tags", p.tags},
         {"controller_family", std::string(openmapper::toString(p.controller_family))},
         {"output", {
             {"mode", toString(p.output_mode)},
@@ -486,6 +487,35 @@ nlohmann::json toJson(const Profile& p) {
         {"default_layer_id", p.default_layer_id},
         {"layers", layers}
     };
+}
+
+Result<nlohmann::json> migrateProfileJson(const nlohmann::json& raw_json) {
+    if (!raw_json.is_object()) {
+        return Result<nlohmann::json>::err("INVALID_JSON", "Profile root must be a JSON object.");
+    }
+
+    nlohmann::json migrated = raw_json;
+    const int ver = migrated.value("schema_version", 0);
+    if (ver == kCurrentSchemaVersion) {
+        return Result<nlohmann::json>::ok(std::move(migrated));
+    }
+
+    // Safe migration from legacy v0 (unversioned) profiles into schema v1.
+    if (ver == 0 && migrated.contains("id") && migrated.contains("layers")) {
+        migrated["schema_version"] = kCurrentSchemaVersion;
+        if (!migrated.contains("default_layer_id") && migrated["layers"].is_array() && !migrated["layers"].empty()) {
+            migrated["default_layer_id"] = migrated["layers"][0].value("id", std::string("main"));
+        }
+        if (!migrated.contains("tags")) {
+            migrated["tags"] = nlohmann::json::array();
+        }
+        return Result<nlohmann::json>::ok(std::move(migrated));
+    }
+
+    return Result<nlohmann::json>::err(
+        "UNSUPPORTED_SCHEMA_VERSION",
+        "Unsupported profile schema_version: " + std::to_string(ver) + " (expected 1)."
+    );
 }
 
 Result<Profile> fromJson(const nlohmann::json& j) {
@@ -511,6 +541,11 @@ Result<Profile> fromJson(const nlohmann::json& j) {
     if (j.contains("game_executables") && j["game_executables"].is_array()) {
         for (const auto& exe : j["game_executables"]) {
             if (exe.is_string()) p.game_executables.push_back(exe.get<std::string>());
+        }
+    }
+    if (j.contains("tags") && j["tags"].is_array()) {
+        for (const auto& tag : j["tags"]) {
+            if (tag.is_string()) p.tags.push_back(tag.get<std::string>());
         }
     }
 
@@ -770,13 +805,76 @@ std::vector<ProfileSummary> ProfileStore::listProfiles() const {
             size_t total_mappings = 0;
             for (const auto& l : p.layers) total_mappings += l.mappings.size();
             summaries.push_back(ProfileSummary{
-                p.id, p.name, p.controller_family, p.output_mode, p.layers.size(), total_mappings
+                p.id, p.name, p.controller_family, p.output_mode, p.layers.size(), total_mappings, p.tags
             });
         } catch (...) {
             continue;
         }
     }
     return summaries;
+}
+
+std::vector<ProfileSummary> ProfileStore::searchProfiles(std::string_view query, std::string_view tag) const {
+    auto toLower = [](std::string_view s) {
+        std::string out(s);
+        std::transform(out.begin(), out.end(), out.begin(), [](unsigned char c) {
+            return static_cast<char>(std::tolower(c));
+        });
+        return out;
+    };
+    const std::string q_lower = toLower(query);
+    const std::string tag_lower = toLower(tag);
+
+    std::vector<ProfileSummary> out;
+    for (auto s : listProfiles()) {
+        if (!tag_lower.empty()) {
+            bool has_tag = false;
+            for (const auto& t : s.tags) {
+                if (toLower(t) == tag_lower) {
+                    has_tag = true;
+                    break;
+                }
+            }
+            if (!has_tag) continue;
+        }
+        if (!q_lower.empty()) {
+            const bool name_hit = toLower(s.name).find(q_lower) != std::string::npos;
+            const bool id_hit = toLower(s.id).find(q_lower) != std::string::npos;
+            bool tag_hit = false;
+            for (const auto& t : s.tags) {
+                if (toLower(t).find(q_lower) != std::string::npos) {
+                    tag_hit = true;
+                    break;
+                }
+            }
+            if (!name_hit && !id_hit && !tag_hit) continue;
+        }
+        out.push_back(std::move(s));
+    }
+    return out;
+}
+
+std::vector<ProfileConflict> detectProfileConflicts(const std::vector<Profile>& profiles) {
+    std::unordered_map<std::string, std::vector<std::string>> exe_to_profiles;
+    for (const auto& p : profiles) {
+        for (const auto& exe : p.game_executables) {
+            std::string norm = exe;
+            std::transform(norm.begin(), norm.end(), norm.begin(), [](unsigned char c) {
+                return static_cast<char>(std::tolower(c));
+            });
+            auto& list = exe_to_profiles[norm];
+            if (std::find(list.begin(), list.end(), p.id) == list.end()) {
+                list.push_back(p.id);
+            }
+        }
+    }
+    std::vector<ProfileConflict> conflicts;
+    for (auto& [exe, ids] : exe_to_profiles) {
+        if (ids.size() > 1) {
+            conflicts.push_back(ProfileConflict{exe, std::move(ids)});
+        }
+    }
+    return conflicts;
 }
 
 Result<Profile> ProfileStore::loadProfile(const std::string& id) const {
@@ -812,6 +910,11 @@ Result<ValidationReport> ProfileStore::saveProfile(const Profile& profile) {
     const auto path = dir_ / (profile.id + ".json");
     const auto tmp_path = dir_ / (profile.id + ".json.tmp");
 
+    // Auto-backup existing profile before overwriting so edits are always recoverable.
+    if (std::filesystem::exists(path, ec)) {
+        (void)createBackup(profile.id);
+    }
+
     {
         std::ofstream f(tmp_path, std::ios::trunc);
         if (!f) return Result<ValidationReport>::err("IO_ERROR", "Failed to write temporary profile file.");
@@ -823,6 +926,78 @@ Result<ValidationReport> ProfileStore::saveProfile(const Profile& profile) {
         return Result<ValidationReport>::err("IO_ERROR", "Failed to commit profile file.");
     }
     return Result<ValidationReport>::ok(std::move(report));
+}
+
+Result<Profile> ProfileStore::duplicateProfile(
+    const std::string& source_id,
+    const std::string& new_id,
+    const std::string& new_name
+) {
+    if (!isSafeId(new_id)) {
+        return Result<Profile>::err("INVALID_ID", "New profile id contains invalid characters.");
+    }
+    auto src = loadProfile(source_id);
+    if (!src) return src;
+
+    Profile copy = src.value();
+    copy.id = new_id;
+    copy.name = new_name.empty() ? (copy.name + " (Copy)") : new_name;
+    auto saved = saveProfile(copy);
+    if (!saved) {
+        return Result<Profile>::err(saved.error().code, saved.error().message);
+    }
+    return Result<Profile>::ok(std::move(copy));
+}
+
+Result<std::filesystem::path> ProfileStore::createBackup(const std::string& id) const {
+    if (!isSafeId(id)) {
+        return Result<std::filesystem::path>::err("INVALID_ID", "Invalid profile id.");
+    }
+    const auto src = dir_ / (id + ".json");
+    std::error_code ec;
+    if (!std::filesystem::exists(src, ec)) {
+        return Result<std::filesystem::path>::err("NOT_FOUND", "Profile file does not exist: " + id);
+    }
+    const auto backup_dir = dir_ / "_backups";
+    std::filesystem::create_directories(backup_dir, ec);
+    const auto dst = backup_dir / (id + ".bak.json");
+    std::filesystem::copy_file(src, dst, std::filesystem::copy_options::overwrite_existing, ec);
+    if (ec) {
+        return Result<std::filesystem::path>::err("BACKUP_FAILED", "Failed to copy profile backup.");
+    }
+    return Result<std::filesystem::path>::ok(dst);
+}
+
+Result<Profile> ProfileStore::restoreBackup(const std::string& id) {
+    if (!isSafeId(id)) {
+        return Result<Profile>::err("INVALID_ID", "Invalid profile id.");
+    }
+    const auto bak = dir_ / "_backups" / (id + ".bak.json");
+    std::error_code ec;
+    if (!std::filesystem::exists(bak, ec)) {
+        return Result<Profile>::err("BACKUP_NOT_FOUND", "No backup found for profile: " + id);
+    }
+    std::ifstream f(bak);
+    if (!f) return Result<Profile>::err("IO_ERROR", "Failed to open backup file.");
+    try {
+        auto parsed = fromJson(nlohmann::json::parse(f));
+        if (!parsed) return parsed;
+        auto saved = saveProfile(parsed.value());
+        if (!saved) return Result<Profile>::err(saved.error().code, saved.error().message);
+        return parsed;
+    } catch (const std::exception& ex) {
+        return Result<Profile>::err("PARSE_ERROR", ex.what());
+    }
+}
+
+std::vector<ProfileConflict> ProfileStore::detectConflicts() const {
+    std::vector<Profile> all;
+    for (const auto& s : listProfiles()) {
+        if (auto p = loadProfile(s.id)) {
+            all.push_back(std::move(p.value()));
+        }
+    }
+    return detectProfileConflicts(all);
 }
 
 Result<void> ProfileStore::deleteProfile(const std::string& id) {

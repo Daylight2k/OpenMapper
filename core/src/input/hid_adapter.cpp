@@ -27,10 +27,13 @@ uint64_t steadyNowNs() noexcept {
 
 std::string wideToUtf8(const wchar_t* wstr) {
     if (!wstr || !*wstr) return {};
-    const int needed = WideCharToMultiByte(CP_UTF8, 0, wstr, -1, nullptr, 0, nullptr, nullptr);
-    if (needed <= 1) return {};
-    std::string out(static_cast<size_t>(needed - 1), '\0');
-    WideCharToMultiByte(CP_UTF8, 0, wstr, -1, out.data(), needed, nullptr, nullptr);
+    const int src_len = static_cast<int>(std::wcslen(wstr));
+    const int needed = WideCharToMultiByte(CP_UTF8, 0, wstr, src_len, nullptr, 0, nullptr, nullptr);
+    if (needed <= 0) return {};
+    std::string out(static_cast<size_t>(needed), '\0');
+    const int written = WideCharToMultiByte(CP_UTF8, 0, wstr, src_len, out.data(), needed, nullptr, nullptr);
+    if (written <= 0) return {};
+    out.resize(static_cast<size_t>(written));
     return out;
 }
 

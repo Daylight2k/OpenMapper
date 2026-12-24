@@ -25,6 +25,7 @@ struct GameEntry {
     std::string assigned_profile_id;      // Empty = use desktop default
     std::string cover_path;               // Local image file path if found
     std::string cover_data_url;           // Base64 data URL (image or extracted .exe icon)
+    int32_t priority = 0;                 // Higher priority wins when multiple games match the same exe
 };
 
 // Pure parsers for unit testing without touching the host registry/filesystem.
@@ -45,6 +46,8 @@ public:
     std::vector<GameEntry> scanInstalledGames();
 
     Result<GameEntry> addManualGame(const std::string& title, const std::string& executable_path);
+    Result<void> addExecutableToGame(const std::string& game_id, const std::string& executable_path);
+    Result<void> setGamePriority(const std::string& game_id, int32_t priority);
     Result<void> assignProfile(const std::string& game_id, const std::string& profile_id);
     Result<void> removeGame(const std::string& game_id);
 

@@ -548,6 +548,32 @@ Result<GameEntry> GameLibrary::addManualGame(const std::string& title, const std
     return Result<GameEntry>::ok(std::move(entry));
 }
 
+Result<void> GameLibrary::addExecutableToGame(const std::string& game_id, const std::string& executable_path) {
+    const std::string exe_name = normalizeExeName(executable_path);
+    if (exe_name.empty()) {
+        return Result<void>::err("INVALID_EXE", "Could not extract executable filename.");
+    }
+    auto it = std::find_if(games_.begin(), games_.end(), [&](const GameEntry& g) { return g.id == game_id; });
+    if (it == games_.end()) {
+        return Result<void>::err("GAME_NOT_FOUND", "Game not found: " + game_id);
+    }
+    if (std::find(it->executables.begin(), it->executables.end(), exe_name) == it->executables.end()) {
+        it->executables.push_back(exe_name);
+        save();
+    }
+    return Result<void>::ok();
+}
+
+Result<void> GameLibrary::setGamePriority(const std::string& game_id, int32_t priority) {
+    auto it = std::find_if(games_.begin(), games_.end(), [&](const GameEntry& g) { return g.id == game_id; });
+    if (it == games_.end()) {
+        return Result<void>::err("GAME_NOT_FOUND", "Game not found: " + game_id);
+    }
+    it->priority = priority;
+    save();
+    return Result<void>::ok();
+}
+
 Result<void> GameLibrary::assignProfile(const std::string& game_id, const std::string& profile_id) {
     auto it = std::find_if(games_.begin(), games_.end(), [&](const GameEntry& g) { return g.id == game_id; });
     if (it == games_.end()) {
@@ -571,15 +597,33 @@ Result<void> GameLibrary::removeGame(const std::string& game_id) {
 std::optional<GameEntry> GameLibrary::matchExecutable(std::string_view full_exe_path) const {
     const std::string target = normalizeExeName(full_exe_path);
     if (target.empty()) return std::nullopt;
+    const std::string target_dir = toLowerAscii(std::filesystem::path(full_exe_path).parent_path().string());
+
+    std::optional<GameEntry> best;
+    int32_t best_score = INT32_MIN;
 
     for (const auto& g : games_) {
+        bool matched = false;
         for (const auto& exe : g.executables) {
             if (normalizeExeName(exe) == target) {
-                return g;
+                matched = true;
+                break;
             }
         }
+        if (!matched) continue;
+
+        // Priority resolution: exact install_dir match adds +1000 bonus over filename-only match.
+        int32_t score = g.priority;
+        if (!target_dir.empty() && !g.install_dir.empty() &&
+            target_dir.find(toLowerAscii(g.install_dir)) != std::string::npos) {
+            score += 1000;
+        }
+        if (!best || score > best_score) {
+            best = g;
+            best_score = score;
+        }
     }
-    return std::nullopt;
+    return best;
 }
 
 void GameLibrary::setFallbackPolicy(FallbackPolicy policy) {

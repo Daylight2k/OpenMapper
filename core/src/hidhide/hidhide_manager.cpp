@@ -24,10 +24,13 @@ constexpr DWORD kIoctlSetActive    = CTL_CODE(kHidHideIoctlType, 2053u, METHOD_B
 
 std::wstring utf8ToWide(const std::string& s) {
     if (s.empty()) return {};
-    const int needed = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, nullptr, 0);
-    if (needed <= 1) return {};
-    std::wstring out(static_cast<size_t>(needed - 1), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), -1, out.data(), needed);
+    const int src_len = static_cast<int>(s.size());
+    const int needed = MultiByteToWideChar(CP_UTF8, 0, s.data(), src_len, nullptr, 0);
+    if (needed <= 0) return {};
+    std::wstring out(static_cast<size_t>(needed), L'\0');
+    const int written = MultiByteToWideChar(CP_UTF8, 0, s.data(), src_len, out.data(), needed);
+    if (written <= 0) return {};
+    out.resize(static_cast<size_t>(written));
     return out;
 }
 
@@ -351,27 +354,34 @@ size_t HidHideManager::recoverAllOwned() {
     if (count == 0) return 0;
 
     if (isDriverInstalled()) {
-        if (auto bl = driver_->getBlacklist()) {
-            std::vector<std::wstring> owned_wide;
-            owned_wide.reserve(owned_hidden_devices_.size());
-            for (const auto& id : owned_hidden_devices_) {
-                owned_wide.push_back(utf8ToWide(id));
-            }
-            std::vector<std::wstring> next_bl;
-            next_bl.reserve(bl.value().size());
-            for (const auto& entry : bl.value()) {
-                bool is_owned = false;
-                for (const auto& ow : owned_wide) {
-                    if (equalsCaseInsensitive(entry, ow)) {
-                        is_owned = true;
-                        break;
-                    }
+        auto bl = driver_->getBlacklist();
+        if (!bl) {
+            // Preserve recovery manifest so a subsequent retry can still unhide the device!
+            return 0;
+        }
+        std::vector<std::wstring> owned_wide;
+        owned_wide.reserve(owned_hidden_devices_.size());
+        for (const auto& id : owned_hidden_devices_) {
+            owned_wide.push_back(utf8ToWide(id));
+        }
+        std::vector<std::wstring> next_bl;
+        next_bl.reserve(bl.value().size());
+        for (const auto& entry : bl.value()) {
+            bool is_owned = false;
+            for (const auto& ow : owned_wide) {
+                if (equalsCaseInsensitive(entry, ow)) {
+                    is_owned = true;
+                    break;
                 }
-                if (!is_owned) {
-                    next_bl.push_back(entry); // Preserve all unrelated user HidHide rules!
-                }
             }
-            (void)driver_->setBlacklist(next_bl);
+            if (!is_owned) {
+                next_bl.push_back(entry); // Preserve all unrelated user HidHide rules!
+            }
+        }
+        auto set_res = driver_->setBlacklist(next_bl);
+        if (!set_res) {
+            // CRITICAL: Do NOT clear recovery manifest if driver blacklist update failed!
+            return 0;
         }
     }
 
