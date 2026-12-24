@@ -4,11 +4,14 @@ mod ipc_client;
 
 use ipc_client::NamedPipeClient;
 use serde_json::Value;
+use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::{Manager, State};
+
+const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct AppState {
     ipc: Arc<NamedPipeClient>,
@@ -103,6 +106,7 @@ fn locate_core_binary() -> Option<PathBuf> {
     ];
     if let Ok(exe) = std::env::current_exe() {
         if let Some(dir) = exe.parent() {
+            candidates.insert(0, dir.join("resources").join("openmapper-core.exe"));
             candidates.insert(0, dir.join("openmapper-core.exe"));
         }
     }
@@ -132,6 +136,7 @@ fn open_external_url(url: String) -> Result<(), String> {
     }
     Command::new("cmd")
         .args(["/C", "start", "", &url])
+        .creation_flags(CREATE_NO_WINDOW)
         .spawn()
         .map_err(|e| format!("Failed to open browser: {e}"))?;
     Ok(())
@@ -140,9 +145,14 @@ fn open_external_url(url: String) -> Result<(), String> {
 fn main() {
     let ipc = NamedPipeClient::new();
 
-    // Launch openmapper-core.exe if no engine is currently listening on the Named Pipe.
+    // Launch openmapper-core.exe silently (no CMD window) if no engine is currently listening.
     let child = if !NamedPipeClient::wait_for_pipe(Duration::from_millis(200)) {
-        locate_core_binary().and_then(|bin| Command::new(bin).spawn().ok())
+        locate_core_binary().and_then(|bin| {
+            Command::new(bin)
+                .creation_flags(CREATE_NO_WINDOW)
+                .spawn()
+                .ok()
+        })
     } else {
         None
     };
