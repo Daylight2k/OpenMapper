@@ -1,50 +1,40 @@
-# OpenMapper
+# 🎮 OpenMapper
 
-Windows 10/11 (x64) controller remapping desktop application inspired by reWASD.
+**Ứng dụng gán nút tay cầm (Xbox / PlayStation / Nintendo) sang bàn phím & chuột trên Windows 10/11 — gọn nhẹ, trực quan, tự đổi profile theo từng game.**
 
-- **Core Engine (`core/`, `apps/engine-host/`):** Native C++20 + CMake + Windows XInput/HID/SendInput + Named Pipe IPC (`\\.\pipe\openmapper_ipc_v1` & `\\.\pipe\openmapper_events_v1`).
-- **Desktop Shell (`apps/tauri-shell/`):** Thin Tauri v2 Rust host (window, native `.exe` picker, IPC bridge only — zero mapping logic).
-- **UI (`ui/`):** React + TypeScript + Tailwind CSS + Zustand + interactive layered Xbox & DualSense SVGs.
+![OpenMapper Mapping Studio](docs/images/mapping-studio.jpg)
 
-## Key Features
-- **Interactive Mapping Studio:** Layered Xbox & DualSense SVGs with live 60Hz button highlighting, click-to-map keyboard/mouse/activators, active profile switcher, and atomic hot reload.
-- **Game Library & Auto-Switching:** Steam & Epic Games scanning, native Windows `.exe` picker, 3:4 portrait cover art resolution from local game paths, and `SetWinEventHook` foreground auto-switching.
-- **AI Mapping Advisor:** Per-game controller layout suggestions via **Gemini Web (no API key required)**, Gemini API (with Google Search grounding), OpenAI-compatible / Ollama, or Offline Smart Presets.
-- **Share & Import Mappings:** Share profiles via compact `OM2:...` codes, readable control summaries, or portable `.openmapper.json` files.
-- **Calibration & Input Tester:** Live 60Hz stick/trigger diagnostics, Linear/Smooth/Aggressive response curves, deadzones, and controller rumble test.
-- **Safety First:** Strict key/mouse ownership tracking with automatic output release on profile switch, disconnect, shutdown, or Emergency Stop.
+---
 
-## Documentation
-- [Architecture](docs/ARCHITECTURE.md)
-- [IPC Protocol v1](docs/IPC_PROTOCOL.md)
-- [Profile Format v1](docs/PROFILE_FORMAT.md)
-- [Driver Research](docs/DRIVER_RESEARCH.md)
-- [Test Plan](docs/TEST_PLAN.md)
-- [Roadmap](docs/ROADMAP.md)
+## ⬇️ Tải về & Cài đặt (Không cần biết lập trình)
 
-## Quick Build (Windows x64)
+1. Vào trang **[Releases mới nhất](https://github.com/Daylight2k/OpenMapper/releases/latest)**.
+2. Tải file bộ cài **`OpenMapper-...-windows-x64-setup.exe`**.
+3. Mở file `.exe` để cài đặt và sử dụng ngay — không hiện cửa sổ dòng lệnh đen, không cần cài thêm phần mềm hỗ trợ.
 
-### 1. Build C++20 Core & Run Unit Tests
-From a **Visual Studio 2022 Developer PowerShell (x64)** (or after calling `vcvars64.bat`):
-```powershell
-cmake --preset windows-x64-release
-cmake --build --preset windows-x64-release
-ctest --preset windows-x64-release --output-on-failure
-```
+> **An toàn dữ liệu khi cập nhật:** Mọi profile và danh sách game của bạn được lưu riêng tại `C:\Users\<TênUser>\AppData\Roaming\OpenMapper\`, nên khi tải bản mới cài đè sẽ **giữ nguyên toàn bộ thiết lập cũ**.
 
-### 2. Standalone Hardware Input Test (CLI)
-```powershell
-.\build\windows-x64-release\apps\engine-host\openmapper-core.exe --cli-test
-```
+---
 
-### 3. Build React UI
-```powershell
-cd ui
-npm install
-npm run build
-```
+## ✨ Tính năng chính
 
-### 4. Build Standalone Tauri v2 Desktop App
-```powershell
-cargo build --release --manifest-path apps/tauri-shell/Cargo.toml
-```
+- **Mapping Studio trực quan:** Click trực tiếp lên hình tay cầm **Xbox** hoặc **DualSense** để gán phím bàn phím / chuột. Bấm nút trên tay cầm thật là đèn trên giao diện tự sáng theo để dễ nhận diện.
+- **Tự động đổi profile theo game (Game Library):** Tự quét game **Steam / Epic** hoặc chọn file `.exe` trực tiếp từ máy, tự lấy ảnh bìa 3:4 và tự chuyển đúng bộ phím ngay khi bạn mở game.
+- **Gợi ý mapping bằng AI (Miễn phí, không cần API Key):** Bấm **AI Suggest** để dùng Gemini ngay trên trình duyệt (hoặc dùng bộ gợi ý có sẵn offline) tạo layout tối ưu cho từng tựa game.
+- **Chia sẻ bộ phím dễ dàng (Share / Import):** Copy mã ngắn `OM2:...` gửi cho bạn bè qua Discord / Messenger, hoặc dán mã của người khác để dùng ngay.
+- **Kiểm tra & Cân chỉnh tay cầm:** Xem độ trôi cần analog, chỉnh deadzone, đường cong phản hồi (`Linear`, `Smooth`, `Aggressive`), và test rung trực tiếp.
+- **An toàn tuyệt đối:** Nút **Emergency Stop** nhả toàn bộ phím/chuột ngay lập tức nếu cần, không bao giờ gây kẹt phím khi rút tay cầm hoặc đổi cửa sổ.
+
+---
+
+## 🚀 Hướng dẫn dùng nhanh (3 bước)
+
+1. **Cắm tay cầm** (USB hoặc Bluetooth) và mở **OpenMapper** → kiểm tra tay cầm đã hiện trong mục **Controllers**.
+2. Vào **Mapping Studio** → bấm nút trên tay cầm hoặc click trên hình để gán phím bàn phím/chuột → bấm **Apply (Hot Reload)**.
+3. *(Tuỳ chọn)* Vào **Game Library** → bấm **Scan Steam & Epic** hoặc **Add Game (.exe)** → chọn profile cho từng game để tự động kích hoạt khi vào game.
+
+---
+
+## 💻 Dành cho lập trình viên (Tài liệu kỹ thuật)
+
+Xem hướng dẫn kiến trúc và build từ mã nguồn trong thư mục [`docs/`](docs/ARCHITECTURE.md).
