@@ -56,6 +56,7 @@ private:
     game_monitor::ForegroundMonitor foreground_monitor_;
     std::string active_game_title_;
     std::string active_game_exe_;
+    std::string selected_device_id_;
     std::string pending_profile_switch_id_;
     remap::MappingEngine mapping_engine_;
     diagnostics::MetricsCollector metrics_;

@@ -3,6 +3,8 @@
 #include "openmapper/analog/stick_processor.hpp"
 #include "openmapper/domain/result.hpp"
 #include "openmapper/domain/types.hpp"
+#include "openmapper/sensors/gyro_processor.hpp"
+#include "openmapper/sensors/touchpad_processor.hpp"
 
 #include <cstdint>
 #include <filesystem>
@@ -120,7 +122,8 @@ enum class StickOutputMode : uint8_t {
     None = 0,
     VirtualStick,
     Mouse,
-    Keyboard
+    Keyboard,
+    FlickStick
 };
 
 struct StickMapping {
@@ -134,6 +137,7 @@ struct StickMapping {
     float key_threshold = 0.35f; // deflection threshold [0..1] for Keyboard mode
     bool haptic_feedback = false; // subtle rumble proportional to stick deflection (e.g. RS mouse glide)
     float haptic_strength = 0.25f; // [0.0..1.0] max rumble intensity
+    analog::FlickStickConfig flick_stick{};
 };
 
 struct Layer {
@@ -144,6 +148,8 @@ struct Layer {
     StickMapping right_stick{};
     analog::TriggerConfig left_trigger{};
     analog::TriggerConfig right_trigger{};
+    sensors::GyroConfig gyro{};
+    sensors::TouchpadConfig touchpad{};
 };
 
 struct Profile {

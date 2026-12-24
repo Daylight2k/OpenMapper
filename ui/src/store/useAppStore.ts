@@ -156,6 +156,7 @@ interface AppState {
   clearToast: () => void;
 
   refreshAll: () => Promise<void>;
+  selectDevice: (deviceId: string | null) => Promise<void>;
   toggleLivePreview: (enabled: boolean) => Promise<void>;
   applyEditingProfile: () => Promise<void>;
   triggerEmergencyStop: () => Promise<void>;
@@ -193,12 +194,20 @@ export const useAppStore = create<AppState>((set, get) => ({
   setPreviewFamily: (previewFamily) => set({ previewFamily }),
   setEditingProfile: (editingProfile) => set({ editingProfile }),
   setLiveInput: (liveInput) => set({ liveInput }),
-  setDevices: (devices) =>
+  setDevices: (devices) => {
+    const prev = get().selectedDeviceId;
+    const stillExists = prev && devices.some((d) => d.id === prev);
+    const nextId = stillExists ? prev : prev === '' ? '' : devices[0]?.id ?? null;
+    const activeDev = devices.find((d) => d.id === nextId) ?? devices[0];
     set((st) => ({
       devices,
-      selectedDeviceId: st.selectedDeviceId ?? devices[0]?.id ?? null,
-      previewFamily: devices[0]?.family === 'DualSense' ? 'DualSense' : st.previewFamily,
-    })),
+      selectedDeviceId: nextId,
+      previewFamily: activeDev?.family === 'DualSense' || activeDev?.family === 'DualShock4' ? 'DualSense' : activeDev ? 'Xbox' : st.previewFamily,
+    }));
+    if (nextId && nextId !== prev) {
+      void ipc.setSelectedDevice(nextId).catch(() => {});
+    }
+  },
   setEngineStatus: (engineStatus) => set({ engineStatus, engineConnected: true, engineError: null }),
   clearToast: () => set({ toast: null }),
 
@@ -212,12 +221,20 @@ export const useAppStore = create<AppState>((set, get) => ({
         ipc.listGames(),
       ]);
       const resolvedProfile = active ?? get().editingProfile;
+      const engineSelected = status.selected_device_id || null;
+      const nextDeviceId = engineSelected ?? (devices[0]?.id ?? null);
+      const activeDev = devices.find((d) => d.id === nextDeviceId) ?? devices[0];
+      // If Core started in Auto ("") mode and we default UI to the first device, lock Core to match immediately.
+      if (!engineSelected && nextDeviceId) {
+        void ipc.setSelectedDevice(nextDeviceId).catch(() => {});
+      }
       set({
         engineConnected: true,
         engineError: null,
         engineStatus: status,
         devices,
-        selectedDeviceId: devices[0]?.id ?? null,
+        selectedDeviceId: nextDeviceId,
+        previewFamily: activeDev?.family === 'DualSense' || activeDev?.family === 'DualShock4' ? 'DualSense' : 'Xbox',
         profiles,
         games: gamesRes.games ?? [],
         fallbackPolicy: gamesRes.fallback_policy ?? 'desktop_profile',
@@ -230,6 +247,25 @@ export const useAppStore = create<AppState>((set, get) => ({
         engineConnected: false,
         engineError: err instanceof Error ? err.message : String(err),
       });
+    }
+  },
+
+  selectDevice: async (deviceId) => {
+    const normalized = deviceId ?? '';
+    const dev = get().devices.find((d) => d.id === normalized);
+    set((st) => ({
+      selectedDeviceId: normalized,
+      liveInput: null,
+      previewFamily: dev
+        ? dev.family === 'DualSense' || dev.family === 'DualShock4'
+          ? 'DualSense'
+          : 'Xbox'
+        : st.previewFamily,
+    }));
+    try {
+      await ipc.setSelectedDevice(normalized);
+    } catch {
+      // ignore in browser preview
     }
   },
 

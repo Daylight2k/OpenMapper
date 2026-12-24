@@ -1,6 +1,7 @@
 #include "openmapper/engine/core_engine.hpp"
 #include "openmapper/input/hid_adapter.hpp"
 #include "openmapper/input/xinput_adapter.hpp"
+#include "openmapper/virtual_device/vigem_virtual_backend.hpp"
 
 #define WIN32_LEAN_AND_MEAN
 #include <Windows.h>
@@ -91,6 +92,7 @@ nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& act
         {"active_profile_id", st.active_profile_id},
         {"active_profile_name", st.active_profile_name},
         {"active_layer_id", st.active_layer_id},
+        {"selected_device_id", st.selected_device_id},
         {"active_game_title", active_game_title},
         {"data_dir", data_dir},
         {"virtual_backend_name", st.virtual_backend_name},
@@ -114,7 +116,7 @@ nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& act
 
 CoreEngine::CoreEngine(std::filesystem::path profile_dir, std::function<void()> on_shutdown_requested)
     : on_shutdown_requested_(std::move(on_shutdown_requested)),
-      virtual_device_manager_(std::make_unique<virtual_device::NullVirtualControllerBackend>()),
+      virtual_device_manager_(virtual_device::createDefaultVirtualControllerBackend()),
       hidhide_manager_(profile_dir.parent_path() / "hidden_devices.json"),
       profile_store_(profile_dir),
       game_library_(profile_dir.parent_path() / "games.json"),
@@ -128,8 +130,17 @@ CoreEngine::CoreEngine(std::filesystem::path profile_dir, std::function<void()> 
     device_manager_.registerAdapter(std::make_unique<input::XInputAdapter>());
     device_manager_.registerAdapter(std::make_unique<input::HidAdapter>());
 
-    // Forward virtual Xbox 360 rumble back to the active physical controller.
+    // Forward virtual Xbox 360 rumble back to the selected (or first) physical controller.
     virtual_device_manager_.setRumbleForwardCallback([this](float left, float right) {
+        std::string target_id;
+        {
+            std::scoped_lock lock(game_mutex_);
+            target_id = selected_device_id_;
+        }
+        if (!target_id.empty()) {
+            device_manager_.setRumble(target_id, left, right);
+            return;
+        }
         const auto devs = device_manager_.getConnectedDevices();
         if (!devs.empty()) {
             device_manager_.setRumble(devs.front().id, left, right);
@@ -141,8 +152,17 @@ CoreEngine::CoreEngine(std::filesystem::path profile_dir, std::function<void()> 
         pending_profile_switch_id_ = target_profile_id;
     });
 
-    // Forward stick deflection haptic feedback (e.g. Right Stick mouse glide) to the active physical controller.
+    // Forward stick deflection haptic feedback (e.g. Right Stick mouse glide) to the selected physical controller.
     mapping_engine_.setHapticCallback([this](float left, float right) {
+        std::string target_id;
+        {
+            std::scoped_lock lock(game_mutex_);
+            target_id = selected_device_id_;
+        }
+        if (!target_id.empty()) {
+            device_manager_.setRumble(target_id, left, right);
+            return;
+        }
         const auto devs = device_manager_.getConnectedDevices();
         if (!devs.empty()) {
             device_manager_.setRumble(devs.front().id, left, right);
@@ -213,6 +233,10 @@ EngineStatus CoreEngine::getStatus() const {
         st.active_profile_name = p->name;
     }
     st.active_layer_id = mapping_engine_.activeLayerId();
+    {
+        std::scoped_lock lock(game_mutex_);
+        st.selected_device_id = selected_device_id_;
+    }
     const auto vdiag = virtual_device_manager_.diagnostics();
     st.virtual_backend_name = vdiag.backend_name;
     st.virtual_backend_available = vdiag.driver_available;
@@ -316,23 +340,37 @@ void CoreEngine::inputLoop(std::stop_token st) {
         }
 
         const auto devices = device_manager_.getConnectedDevices();
+        std::string locked_device_id;
+        {
+            std::scoped_lock lock(game_mutex_);
+            locked_device_id = selected_device_id_;
+        }
+
         if (!devices.empty()) {
             std::optional<ControllerState> preview_state;
             std::string preview_device_id;
             bool active_device_polled = false;
 
-            for (const auto& dev : devices) {
-                if (auto state = device_manager_.pollDevice(dev.id)) {
-                    if (dev.id == active_input_device_id) active_device_polled = true;
-                    const bool has_activity =
-                        state->buttons != 0 ||
-                        std::abs(state->left_stick.x) > 0.15f || std::abs(state->left_stick.y) > 0.15f ||
-                        std::abs(state->right_stick.x) > 0.15f || std::abs(state->right_stick.y) > 0.15f ||
-                        state->left_trigger > 0.1f || state->right_trigger > 0.1f;
+            if (!locked_device_id.empty()) {
+                if (auto state = device_manager_.pollDevice(locked_device_id)) {
+                    preview_state = *state;
+                    preview_device_id = locked_device_id;
+                    if (locked_device_id == active_input_device_id) active_device_polled = true;
+                }
+            } else {
+                for (const auto& dev : devices) {
+                    if (auto state = device_manager_.pollDevice(dev.id)) {
+                        if (dev.id == active_input_device_id) active_device_polled = true;
+                        const bool has_activity =
+                            state->buttons != 0 ||
+                            std::abs(state->left_stick.x) > 0.15f || std::abs(state->left_stick.y) > 0.15f ||
+                            std::abs(state->right_stick.x) > 0.15f || std::abs(state->right_stick.y) > 0.15f ||
+                            state->left_trigger > 0.1f || state->right_trigger > 0.1f;
 
-                    if (!preview_state || has_activity) {
-                        preview_state = *state;
-                        preview_device_id = dev.id;
+                        if (!preview_state || has_activity) {
+                            preview_state = *state;
+                            preview_device_id = dev.id;
+                        }
                     }
                 }
             }
@@ -561,6 +599,17 @@ nlohmann::json CoreEngine::handleIpcCommand(const std::string& command, const nl
         live_preview_.store(enabled, std::memory_order_release);
         return {{"enabled", enabled}};
     }
+    if (command == "set_selected_device") {
+        const std::string dev_id = payload.value("device_id", std::string());
+        {
+            std::scoped_lock lock(game_mutex_);
+            selected_device_id_ = dev_id;
+        }
+        // Release any held outputs from the previous device so switching devices never leaves stuck keys.
+        mapping_engine_.onDeviceDisconnected();
+        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle(), data_dir));
+        return {{"selected_device_id", dev_id}};
+    }
     if (command == "set_remapping_enabled") {
         const bool enabled = payload.value("enabled", true);
         mapping_engine_.setRemappingEnabled(enabled);
@@ -574,6 +623,35 @@ nlohmann::json CoreEngine::handleIpcCommand(const std::string& command, const nl
             {"stopped", true},
             {"released_owned_outputs", true},
             {"remapping_enabled", false}
+        };
+    }
+    if (command == "virtual_connect") {
+        auto res = virtual_device_manager_.ensureConnected();
+        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle(), data_dir));
+        if (!res) return {{"__error", res.error().message}, {"error_code", res.error().code}};
+        const auto d = virtual_device_manager_.diagnostics();
+        return {{"connected", d.connected}, {"backend_name", d.backend_name}, {"status", d.status_message}};
+    }
+    if (command == "virtual_disconnect") {
+        virtual_device_manager_.disconnectSafe();
+        hidhide_manager_.recoverAllOwned();
+        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle(), data_dir));
+        return {{"connected", false}};
+    }
+    if (command == "get_virtual_diagnostics") {
+        const auto vd = virtual_device_manager_.diagnostics();
+        const auto hh = hidhide_manager_.status();
+        return {
+            {"backend_name", vd.backend_name},
+            {"driver_available", vd.driver_available},
+            {"connected", vd.connected},
+            {"status_message", vd.status_message},
+            {"reports_submitted", vd.reports_submitted},
+            {"report_errors", vd.report_errors},
+            {"rumble_events_forwarded", vd.rumble_events_forwarded},
+            {"hidhide_installed", hh.driver_installed},
+            {"hidhide_active", hh.cloaking_active},
+            {"hidhide_owned_devices", hh.owned_hidden_devices}
         };
     }
 

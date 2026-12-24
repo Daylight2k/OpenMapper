@@ -47,6 +47,12 @@ TEST(M4ControllerCompatibilityTest, DeviceRegistryRecognizesAllMajorFamiliesAndS
     EXPECT_EQ(elite2->family, ControllerFamily::Xbox);
     EXPECT_EQ(elite2->capabilities.extra_button_count, 4);
 
+    auto x360 = lookupKnownDevice(0x045E, 0x028E);
+    ASSERT_TRUE(x360.has_value());
+    EXPECT_EQ(x360->family, ControllerFamily::Xbox);
+    EXPECT_TRUE(isXInputHidDevicePath(R"(\\?\hid#vid_045e&pid_028e&ig_00#7&1234)"));
+    EXPECT_FALSE(isXInputHidDevicePath(R"(\\?\hid#vid_054c&pid_0ce6#6&1234)"));
+
     auto ds4 = lookupKnownDevice(0x054C, 0x09CC);
     ASSERT_TRUE(ds4.has_value());
     EXPECT_EQ(ds4->family, ControllerFamily::DualShock4);

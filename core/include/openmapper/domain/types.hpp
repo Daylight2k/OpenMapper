@@ -84,6 +84,13 @@ struct AccelerometerState {
     float z = 0.0f;
 };
 
+struct TouchPoint {
+    bool active = false;
+    uint8_t contact_id = 0;
+    float x = 0.0f; // Normalized [0.0, 1.0], left to right
+    float y = 0.0f; // Normalized [0.0, 1.0], top to bottom
+};
+
 struct ControllerState {
     ButtonMask buttons = 0;
     StickState left_stick{};
@@ -92,6 +99,7 @@ struct ControllerState {
     float right_trigger = 0.0f;  // [0.0, 1.0]
     std::optional<GyroState> gyro;
     std::optional<AccelerometerState> accelerometer;
+    std::optional<TouchPoint> touchpad;
     uint64_t timestamp_ns = 0;   // Monotonic steady_clock nanoseconds
 };
 
@@ -143,6 +151,7 @@ struct EngineStatus {
     std::string active_profile_id;
     std::string active_profile_name;
     std::string active_layer_id;
+    std::string selected_device_id;
     std::string virtual_backend_name;
     bool virtual_backend_available = false;
     std::string virtual_backend_status;

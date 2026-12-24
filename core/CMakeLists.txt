@@ -2,6 +2,8 @@ add_library(openmapper_core STATIC
     src/domain/types.cpp
     src/normalize/input_normalizer.cpp
     src/analog/stick_processor.cpp
+    src/sensors/gyro_processor.cpp
+    src/sensors/touchpad_processor.cpp
     src/input/xinput_adapter.cpp
     src/input/hid_adapter.cpp
     src/device/device_registry.cpp
@@ -15,6 +17,7 @@ add_library(openmapper_core STATIC
     src/output/keyboard_mouse_output.cpp
     src/virtual_device/xbox360_report.cpp
     src/virtual_device/virtual_device_manager.cpp
+    src/virtual_device/vigem_virtual_backend.cpp
     src/hidhide/hidhide_manager.cpp
     src/remap/mapping_engine.cpp
     src/ipc/named_pipe_server.cpp
@@ -38,6 +41,11 @@ target_link_libraries(openmapper_core
         gdi32
 )
 
+if(OPENMAPPER_ENABLE_VIGEM)
+    target_link_libraries(openmapper_core PRIVATE vigem_client_static)
+    target_compile_definitions(openmapper_core PRIVATE OPENMAPPER_HAS_VIGEM=1)
+endif()
+
 if(MSVC)
     target_compile_options(openmapper_core PRIVATE /W4 /permissive- /utf-8)
     target_compile_definitions(openmapper_core PRIVATE NOMINMAX _CRT_SECURE_NO_WARNINGS)
@@ -55,6 +63,7 @@ if(OPENMAPPER_BUILD_TESTS)
         tests/test_m2_virtual_xbox360.cpp
         tests/test_m3_advanced_mapping.cpp
         tests/test_m4_controller_compatibility.cpp
+        tests/test_m5_analog_sensors.cpp
     )
 
     target_link_libraries(openmapper_tests

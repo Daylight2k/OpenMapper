@@ -113,14 +113,19 @@ std::vector<DeviceInfo> HidAdapter::enumerateDevices() {
         }
         HidD_FreePreparsedData(preparsed);
 
+        const std::string dev_path_utf8 = wideToUtf8(detail->DevicePath);
+        // Never double-open XInput-backed HID interfaces ("IG_") — XInputAdapter owns them natively.
+        if (device::isXInputHidDevicePath(dev_path_utf8)) {
+            CloseHandle(h);
+            continue;
+        }
+
         const auto spec = device::classifyHidDevice(attrs.VendorID, attrs.ProductID, caps.UsagePage, caps.Usage);
         // Skip Xbox controllers here (handled natively by XInputAdapter) and non-gamepad HID interfaces.
         if (!spec || spec->family == ControllerFamily::Xbox) {
             CloseHandle(h);
             continue;
         }
-
-        const std::string dev_path_utf8 = wideToUtf8(detail->DevicePath);
         wchar_t serial_buf[128]{};
         std::string serial_utf8;
         if (HidD_GetSerialNumberString(h, serial_buf, sizeof(serial_buf))) {

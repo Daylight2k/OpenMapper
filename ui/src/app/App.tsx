@@ -91,6 +91,7 @@ export const App: React.FC = () => {
 
   useEffect(() => {
     refreshAll();
+    let cancelled = false;
     let cleanup = () => {};
     subscribeCoreEvents({
       onLiveInput: setLiveInput,
@@ -99,18 +100,25 @@ export const App: React.FC = () => {
       onCloseRequested: () => {
         const pref = loadCloseBehavior();
         if (pref === 'tray') {
-          hideToTray();
+          void hideToTray();
         } else if (pref === 'quit') {
-          quitApp();
+          void quitApp();
         } else {
           setRememberCloseChoice(true);
           setClosePromptOpen(true);
         }
       },
     }).then((fn) => {
-      cleanup = fn;
+      if (cancelled) {
+        fn();
+      } else {
+        cleanup = fn;
+      }
     });
-    return () => cleanup();
+    return () => {
+      cancelled = true;
+      cleanup();
+    };
   }, [refreshAll, setLiveInput, setDevices, setEngineStatus]);
 
   const handleCloseDecision = (choice: 'tray' | 'quit') => {

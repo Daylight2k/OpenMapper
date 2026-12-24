@@ -1,5 +1,6 @@
 import React from 'react';
 import { Check, Vibrate } from 'lucide-react';
+import { useI18n } from '../../services/i18n';
 import { useAppStore } from '../../store/useAppStore';
 import type { ResponseCurveType, StickOutputMode } from '../../types/ipc';
 
@@ -37,8 +38,10 @@ const CurvePreview: React.FC<{ curve: ResponseCurveType; inner: number; outer: n
 };
 
 export const CalibrationPage: React.FC = () => {
-  const { editingProfile, setEditingProfile, applyEditingProfile, devices, triggerRumbleTest } = useAppStore();
+  const { t } = useI18n();
+  const { editingProfile, setEditingProfile, applyEditingProfile, devices, selectedDeviceId, triggerRumbleTest } = useAppStore();
   const layer = editingProfile.layers[0];
+  const activeDevice = devices.find((d) => d.id === selectedDeviceId) ?? devices[0];
 
   const updateStick = (side: 'LEFT_STICK' | 'RIGHT_STICK', patch: Partial<typeof layer.sticks.LEFT_STICK>) => {
     const next = structuredClone(editingProfile);
@@ -50,20 +53,18 @@ export const CalibrationPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Calibration & Response Curves</h1>
-          <p className="text-sm text-slate-400">
-            Tune stick deadzones, response curves, stick-to-mouse speed, and verify controller vibration.
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-white">{t('calibration.title')}</h1>
+          <p className="text-sm text-slate-400">{t('calibration.subtitle')}</p>
         </div>
 
         <div className="flex gap-2">
-          {devices[0]?.capabilities.has_rumble && (
+          {activeDevice?.capabilities.has_rumble && (
             <button
-              onClick={() => triggerRumbleTest(devices[0].id)}
+              onClick={() => triggerRumbleTest(activeDevice.id)}
               className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3.5 py-2 text-xs font-semibold text-emerald-300 hover:bg-emerald-500/25"
             >
               <Vibrate className="h-4 w-4" />
-              Test Rumble ({devices[0].name})
+              {t('calibration.testRumble')} ({activeDevice.name})
             </button>
           )}
           <button
@@ -71,7 +72,7 @@ export const CalibrationPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
           >
             <Check className="h-4 w-4" />
-            Apply Calibration
+            {t('calibration.apply')}
           </button>
         </div>
       </div>
@@ -82,7 +83,7 @@ export const CalibrationPage: React.FC = () => {
           return (
             <div key={side} className="rounded-xl border border-slate-800 bg-obsidian-900 p-5">
               <div className="text-sm font-semibold text-white">
-                {side === 'LEFT_STICK' ? 'Left Analog Stick' : 'Right Analog Stick'}
+                {side === 'LEFT_STICK' ? t('calibration.leftStick') : t('calibration.rightStick')}
               </div>
 
               <div className="mt-4 flex flex-col gap-5 sm:flex-row">
@@ -90,20 +91,21 @@ export const CalibrationPage: React.FC = () => {
 
                 <div className="flex-1 space-y-3 text-xs">
                   <div>
-                    <label className="text-slate-400">Output Mode</label>
+                    <label className="text-slate-400">{t('calibration.outputMode')}</label>
                     <select
                       value={st.output_mode}
                       onChange={(e) => updateStick(side, { output_mode: e.target.value as StickOutputMode })}
                       className="mt-1 w-full rounded-lg border border-slate-700 bg-obsidian-950 px-2.5 py-1.5 text-slate-100"
                     >
-                      <option value="None">Disabled</option>
-                      <option value="Mouse">Mouse Movement</option>
-                      <option value="VirtualStick">Virtual Stick (Phase 5)</option>
+                      <option value="None">{t('calibration.disabled')}</option>
+                      <option value="Keyboard">{t('calibration.keyboardWasd')}</option>
+                      <option value="Mouse">{t('calibration.mouseMovement')}</option>
+                      <option value="VirtualStick">{t('calibration.virtualStick')}</option>
                     </select>
                   </div>
 
                   <div>
-                    <label className="text-slate-400">Response Curve</label>
+                    <label className="text-slate-400">{t('calibration.responseCurve')}</label>
                     <select
                       value={st.curve_type}
                       onChange={(e) => updateStick(side, { curve_type: e.target.value as ResponseCurveType })}
@@ -117,7 +119,7 @@ export const CalibrationPage: React.FC = () => {
 
                   <div>
                     <div className="flex justify-between text-slate-400">
-                      <span>Inner Deadzone</span>
+                      <span>{t('calibration.innerDeadzone')}</span>
                       <span className="font-mono text-cyan-300">{(st.inner_deadzone * 100).toFixed(0)}%</span>
                     </div>
                     <input
@@ -133,7 +135,7 @@ export const CalibrationPage: React.FC = () => {
 
                   <div>
                     <div className="flex justify-between text-slate-400">
-                      <span>Outer Deadzone</span>
+                      <span>{t('calibration.outerDeadzone')}</span>
                       <span className="font-mono text-cyan-300">{(st.outer_deadzone * 100).toFixed(0)}%</span>
                     </div>
                     <input
@@ -150,7 +152,7 @@ export const CalibrationPage: React.FC = () => {
                   {st.output_mode === 'Mouse' && (
                     <div>
                       <div className="flex justify-between text-slate-400">
-                        <span>Mouse Speed</span>
+                        <span>{t('calibration.mouseSpeed')}</span>
                         <span className="font-mono text-emerald-300">{st.mouse_speed.toFixed(0)} px/tick</span>
                       </div>
                       <input

@@ -63,6 +63,11 @@ export async function setLivePreview(enabled: boolean): Promise<{ enabled: boole
   return tauriInvoke('set_live_preview', { enabled });
 }
 
+export async function setSelectedDevice(deviceId: string): Promise<{ selected_device_id: string }> {
+  if (!isTauri()) return { selected_device_id: deviceId };
+  return tauriInvoke('set_selected_device', { device_id: deviceId });
+}
+
 export async function setRemappingEnabled(enabled: boolean): Promise<{ remapping_enabled: boolean }> {
   if (!isTauri()) return { remapping_enabled: enabled };
   return tauriInvoke('set_remapping_enabled', { enabled });

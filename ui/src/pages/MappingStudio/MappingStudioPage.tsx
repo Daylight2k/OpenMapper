@@ -1,9 +1,10 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { Check, Keyboard, Mouse, Share2, Sparkles } from 'lucide-react';
+import { Check, Gamepad2, Keyboard, Mouse, Share2, Sparkles } from 'lucide-react';
 import { DualSenseControllerSvg } from '../../assets/controllers/DualSenseControllerSvg';
 import { XboxControllerSvg } from '../../assets/controllers/XboxControllerSvg';
 import { AiMappingModal } from '../../components/AiMappingModal';
 import { ShareProfileModal } from '../../components/ShareProfileModal';
+import { useI18n } from '../../services/i18n';
 import { useAppStore } from '../../store/useAppStore';
 import type { ActivatorType, ButtonId, MappingAction, MouseButtonId, StickOutputMode } from '../../types/ipc';
 
@@ -38,6 +39,7 @@ function browserKeyToOpenMapperKey(e: React.KeyboardEvent): string | null {
 }
 
 export const MappingStudioPage: React.FC = () => {
+  const { t } = useI18n();
   const {
     editingProfile,
     appliedProfileSnapshot,
@@ -53,6 +55,8 @@ export const MappingStudioPage: React.FC = () => {
     toggleLivePreview,
     applyEditingProfile,
     devices,
+    selectedDeviceId,
+    selectDevice,
     triggerRumbleTest,
   } = useAppStore();
 
@@ -76,9 +80,22 @@ export const MappingStudioPage: React.FC = () => {
     };
   }, [toggleLivePreview]);
 
+  const activeDevice = useMemo(
+    () => devices.find((d) => d.id === selectedDeviceId) ?? null,
+    [devices, selectedDeviceId]
+  );
+
+  const filteredLiveInput = useMemo(() => {
+    if (!liveInput) return null;
+    if (selectedDeviceId && selectedDeviceId !== '' && liveInput.device_id !== selectedDeviceId) {
+      return null;
+    }
+    return liveInput;
+  }, [liveInput, selectedDeviceId]);
+
   const pressedButtons = useMemo(
-    () => new Set<ButtonId>(liveInput?.pressed_buttons ?? []),
-    [liveInput]
+    () => new Set<ButtonId>(filteredLiveInput?.pressed_buttons ?? []),
+    [filteredLiveInput]
   );
 
   const mappedButtons = useMemo(
@@ -160,7 +177,7 @@ export const MappingStudioPage: React.FC = () => {
         <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-800/80 bg-[#0b0f17] px-6 py-4">
           <div>
             <div className="flex items-center gap-2.5">
-              <h1 className="text-xl font-bold tracking-tight text-white">Mapping Studio</h1>
+              <h1 className="text-xl font-bold tracking-tight text-white">{t('mapping.title')}</h1>
               <span
                 className={`rounded-full px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide ${
                   hasUnsavedChanges
@@ -171,18 +188,48 @@ export const MappingStudioPage: React.FC = () => {
                 }`}
               >
                 {hasUnsavedChanges
-                  ? 'Unsaved'
+                  ? t('mapping.unsaved')
                   : isAppliedInEngine
-                    ? 'Active'
-                    : 'Saved'}
+                    ? t('mapping.active')
+                    : t('mapping.saved')}
               </span>
             </div>
-            <div className="mt-0.5 text-xs text-slate-400">
-              Active Profile: <span className="text-slate-200">{editingProfile.name}</span>
+            <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-slate-400">
+              <span>
+                {t('mapping.activeProfile')}: <span className="text-slate-200">{editingProfile.name}</span>
+              </span>
+              <span className="text-slate-700">•</span>
+              <span className="inline-flex items-center gap-1">
+                <Gamepad2 className="h-3.5 w-3.5 text-cyan-400" />
+                {activeDevice ? (
+                  <span className="text-cyan-300">
+                    {activeDevice.name} <span className="font-mono text-[10px] text-slate-400">[{activeDevice.id}]</span>
+                  </span>
+                ) : (
+                  <span className="text-slate-300">
+                    Auto ({devices.length} device{devices.length === 1 ? '' : 's'})
+                  </span>
+                )}
+              </span>
             </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {/* Device Switcher Dropdown */}
+            <select
+              value={selectedDeviceId ?? ''}
+              onChange={(e) => selectDevice(e.target.value)}
+              className="max-w-[230px] rounded-lg border border-cyan-500/40 bg-[#121824] px-3 py-2 text-xs font-medium text-cyan-100 focus:border-cyan-400 focus:outline-none"
+              title="Select Controller Device for Testing & Mapping"
+            >
+              <option value="">{t('mapping.autoAll')}</option>
+              {devices.map((d) => (
+                <option key={d.id} value={d.id}>
+                  {d.name} [{d.id}]
+                </option>
+              ))}
+            </select>
+
             {/* Profile Switcher Dropdown */}
             <select
               value={editingProfile.id}
@@ -205,7 +252,7 @@ export const MappingStudioPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700/90 bg-[#121824] px-3.5 py-2 text-xs font-medium text-slate-200 hover:border-cyan-500/50 hover:text-white"
             >
               <Share2 className="h-3.5 w-3.5" />
-              Share / Import
+              {t('mapping.shareImport')}
             </button>
 
             <button
@@ -213,7 +260,7 @@ export const MappingStudioPage: React.FC = () => {
               className="inline-flex items-center gap-1.5 rounded-lg bg-gradient-to-r from-cyan-400 to-sky-400 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-[0_0_16px_rgba(34,211,238,0.35)] hover:brightness-110"
             >
               <Sparkles className="h-3.5 w-3.5" />
-              AI Suggest
+              {t('mapping.aiSuggest')}
             </button>
 
             {hasUnsavedChanges && (
@@ -222,7 +269,7 @@ export const MappingStudioPage: React.FC = () => {
                 className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-3.5 py-2 text-xs font-bold text-slate-950 shadow-[0_0_16px_rgba(16,185,129,0.35)] hover:bg-emerald-400"
               >
                 <Check className="h-4 w-4" />
-                Apply
+                {t('mapping.apply')}
               </button>
             )}
           </div>
@@ -456,8 +503,9 @@ export const MappingStudioPage: React.FC = () => {
                       onClick={() => {
                         const next = !hapticEnabled;
                         setHapticEnabled(next);
-                        if (next && devices[0]?.capabilities.has_rumble) {
-                          triggerRumbleTest(devices[0].id);
+                        const targetDev = activeDevice ?? devices[0];
+                        if (next && targetDev?.capabilities.has_rumble) {
+                          triggerRumbleTest(targetDev.id);
                         }
                       }}
                       className={`relative inline-flex h-5 w-9 items-center rounded-full transition-colors ${
@@ -479,10 +527,10 @@ export const MappingStudioPage: React.FC = () => {
 
               {/* Analog Sticks (LS / RS) Mapping */}
               <div className="space-y-3 border-t border-slate-800/80 pt-4">
-                <div className="text-xs font-semibold text-slate-200">Analog Sticks (LS / RS)</div>
+                <div className="text-xs font-semibold text-slate-200">{t('mapping.sticksTitle')}</div>
                 {(['LEFT_STICK', 'RIGHT_STICK'] as const).map((stickKey) => {
                   const stick = mainLayer.sticks[stickKey];
-                  const label = stickKey === 'LEFT_STICK' ? 'LS (Left Stick)' : 'RS (Right Stick)';
+                  const label = stickKey === 'LEFT_STICK' ? t('mapping.leftStick') : t('mapping.rightStick');
                   return (
                     <div key={stickKey} className="rounded-lg border border-slate-800 bg-[#0f1420] p-2.5 space-y-2">
                       <div className="flex items-center justify-between gap-2">
@@ -494,10 +542,10 @@ export const MappingStudioPage: React.FC = () => {
                           }
                           className="rounded-md border border-slate-700 bg-[#0b0f18] px-2 py-1 text-[11px] text-slate-200 focus:border-cyan-500 focus:outline-none"
                         >
-                          <option value="None">Off</option>
-                          <option value="Keyboard">Keyboard (WASD / Arrows)</option>
-                          <option value="Mouse">Mouse Look</option>
-                          <option value="VirtualStick">Virtual Stick</option>
+                          <option value="None">{t('mapping.stickOff')}</option>
+                          <option value="Keyboard">{t('mapping.stickKeyboard')}</option>
+                          <option value="Mouse">{t('mapping.stickMouse')}</option>
+                          <option value="VirtualStick">{t('mapping.stickVirtual')}</option>
                         </select>
                       </div>
 
@@ -541,7 +589,7 @@ export const MappingStudioPage: React.FC = () => {
 
                       {stick.output_mode === 'Mouse' && (
                         <div className="flex items-center gap-2 text-[10px] text-slate-400">
-                          <span>Speed</span>
+                          <span>{t('mapping.speed')}</span>
                           <input
                             type="range"
                             min={1}
@@ -560,7 +608,7 @@ export const MappingStudioPage: React.FC = () => {
                       {stickKey === 'RIGHT_STICK' && (
                         <div className="space-y-1.5 border-t border-slate-800/70 pt-2">
                           <label className="flex cursor-pointer items-center justify-between text-[10px] text-slate-300">
-                            <span>Rung cảm giác di chuột (Haptic)</span>
+                            <span>{t('mapping.hapticGlide')}</span>
                             <input
                               type="checkbox"
                               checked={Boolean(stick.haptic_feedback)}
@@ -575,7 +623,7 @@ export const MappingStudioPage: React.FC = () => {
                           </label>
                           {stick.haptic_feedback && (
                             <div className="flex items-center gap-2 text-[10px] text-slate-400">
-                              <span>Rung</span>
+                              <span>{t('mapping.rumble')}</span>
                               <input
                                 type="range"
                                 min={5}
@@ -603,7 +651,7 @@ export const MappingStudioPage: React.FC = () => {
 
               {/* Mapped Controls Pill List */}
               <div className="border-t border-slate-800/80 pt-4">
-                <div className="text-xs font-semibold text-slate-200">Mapped Controls</div>
+                <div className="text-xs font-semibold text-slate-200">{t('mapping.mappedControls')}</div>
                 <div className="mt-2.5 space-y-1.5">
                   {mainLayer.mappings.map((m) => {
                     const a = m.activators[0];

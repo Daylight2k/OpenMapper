@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
 import { FolderOpen, FolderSearch, Gamepad2, Sparkles, Trash2, X } from 'lucide-react';
 import { AiMappingModal } from '../../components/AiMappingModal';
+import { useI18n } from '../../services/i18n';
 import { pickGameExecutable } from '../../services/ipcClient';
 import { useAppStore } from '../../store/useAppStore';
 import type { FallbackPolicy, GameEntry } from '../../types/ipc';
@@ -16,6 +17,7 @@ function suggestGameTitleFromExe(exePath: string): string {
 }
 
 export const GameLibraryPage: React.FC = () => {
+  const { t } = useI18n();
   const {
     games,
     profiles,
@@ -50,10 +52,8 @@ export const GameLibraryPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Game Library</h1>
-          <p className="text-sm text-slate-400">
-            Scan Steam & Epic Games or browse a game executable (.exe). Cover art (3:4) is resolved automatically from your game folder.
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-white">{t('games.title')}</h1>
+          <p className="text-sm text-slate-400">{t('games.subtitle')}</p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -61,10 +61,9 @@ export const GameLibraryPage: React.FC = () => {
             value={fallbackPolicy}
             onChange={(e) => updateFallbackPolicy(e.target.value as FallbackPolicy)}
             className="rounded-lg border border-slate-700 bg-obsidian-900 px-3 py-2 text-xs text-slate-200"
-            title="Behavior when leaving a game window"
           >
-            <option value="desktop_profile">On Alt+Tab: Return to Desktop Profile</option>
-            <option value="keep_last">On Alt+Tab: Keep Last Game Profile</option>
+            <option value="desktop_profile">{t('games.fallbackDesktop')}</option>
+            <option value="keep_last">{t('games.fallbackKeep')}</option>
           </select>
 
           <button
@@ -72,7 +71,7 @@ export const GameLibraryPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg border border-cyan-500/40 bg-cyan-500/15 px-3.5 py-2 text-xs font-semibold text-cyan-300 hover:bg-cyan-500/25"
           >
             <FolderOpen className="h-4 w-4" />
-            Add Game (.exe)
+            {t('games.addExe')}
           </button>
 
           <button
@@ -80,7 +79,7 @@ export const GameLibraryPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
           >
             <FolderSearch className="h-4 w-4" />
-            Scan Steam & Epic
+            {t('games.scan')}
           </button>
         </div>
       </div>
@@ -88,8 +87,7 @@ export const GameLibraryPage: React.FC = () => {
       {/* 3:4 Portrait Cover Grid */}
       {games.length === 0 ? (
         <div className="rounded-xl border border-dashed border-slate-800 bg-obsidian-900/60 p-10 text-center text-xs text-slate-400">
-          No games configured yet. Click <span className="font-semibold text-cyan-300">Scan Steam & Epic</span> or{' '}
-          <span className="font-semibold text-cyan-300">Add Game (.exe)</span> to browse your game executable.
+          {t('games.empty')}
         </div>
       ) : (
         <div className="grid grid-cols-2 gap-4 sm:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5">

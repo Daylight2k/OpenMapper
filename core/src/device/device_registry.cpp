@@ -71,8 +71,11 @@ constexpr DeviceCapabilities make8BitDoCaps(bool analog_triggers, bool has_gyro,
     return c;
 }
 
-constexpr std::array<KnownDeviceSpec, 22> kKnownDevices = {{
-    // Microsoft Xbox One / Series / Elite (VID 0x045E)
+constexpr std::array<KnownDeviceSpec, 25> kKnownDevices = {{
+    // Microsoft Xbox 360 / One / Series / Elite (VID 0x045E)
+    {0x045E, 0x028E, "Xbox 360 Controller", ControllerFamily::Xbox, makeXboxCaps(false), false, false},
+    {0x045E, 0x02A1, "Xbox 360 Wireless Controller", ControllerFamily::Xbox, makeXboxCaps(true), false, false},
+    {0x045E, 0x0719, "Xbox 360 Wireless Receiver", ControllerFamily::Xbox, makeXboxCaps(true), false, false},
     {0x045E, 0x02D1, "Xbox One Controller", ControllerFamily::Xbox, makeXboxCaps(true), false, false},
     {0x045E, 0x02DD, "Xbox One Controller (2015)", ControllerFamily::Xbox, makeXboxCaps(true), false, false},
     {0x045E, 0x02EA, "Xbox One S Controller", ControllerFamily::Xbox, makeXboxCaps(true), false, false},
@@ -193,6 +196,12 @@ ConnectionMode detectHidTransport(
         return ConnectionMode::Bluetooth;
     }
     return ConnectionMode::Usb;
+}
+
+bool isXInputHidDevicePath(std::string_view device_path) noexcept {
+    // Per Microsoft's official XInput/DirectInput coexistence specification, all XInput-backed
+    // HID interfaces include "IG_" in their PnP device interface path.
+    return containsCaseInsensitive(device_path, "ig_");
 }
 
 std::string buildStableHidDeviceId(

@@ -10,6 +10,7 @@ if(NOT WIN32)
 endif()
 
 option(OPENMAPPER_BUILD_TESTS "Build OpenMapper unit tests" ON)
+option(OPENMAPPER_ENABLE_VIGEM "Build optional ViGEmBus user-mode client backend (behind IVirtualControllerBackend)" ON)
 
 include(FetchContent)
 
@@ -43,6 +44,32 @@ if(OPENMAPPER_BUILD_TESTS)
         )
         FetchContent_MakeAvailable(googletest)
     endif()
+endif()
+
+if(OPENMAPPER_ENABLE_VIGEM)
+    FetchContent_Declare(
+        vigemclient
+        URL https://github.com/nefarius/ViGEmClient/archive/refs/heads/master.tar.gz
+    )
+    FetchContent_GetProperties(vigemclient)
+    if(NOT vigemclient_POPULATED)
+        FetchContent_Populate(vigemclient)
+    endif()
+    add_library(vigem_client_static STATIC
+        ${vigemclient_SOURCE_DIR}/src/ViGEmClient.cpp
+    )
+    target_include_directories(vigem_client_static
+        PUBLIC
+            ${vigemclient_SOURCE_DIR}/include
+    )
+    target_compile_definitions(vigem_client_static
+        PUBLIC
+            VIGEM_STATIC=1
+    )
+    target_link_libraries(vigem_client_static
+        PUBLIC
+            setupapi
+    )
 endif()
 
 add_subdirectory(core)

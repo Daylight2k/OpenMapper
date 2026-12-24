@@ -1,4 +1,5 @@
 import React, { useEffect } from 'react';
+import { useI18n } from '../../services/i18n';
 import { useAppStore } from '../../store/useAppStore';
 
 const StickVisualizer: React.FC<{ label: string; x: number; y: number }> = ({ label, x, y }) => (
@@ -17,6 +18,7 @@ const StickVisualizer: React.FC<{ label: string; x: number; y: number }> = ({ la
 );
 
 export const InputTesterPage: React.FC = () => {
+  const { t } = useI18n();
   const { liveInput, livePreviewEnabled, toggleLivePreview, engineStatus } = useAppStore();
 
   useEffect(() => {
@@ -35,30 +37,28 @@ export const InputTesterPage: React.FC = () => {
     <div className="space-y-6">
       <div className="flex items-center justify-between">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight text-white">Input Tester</h1>
-          <p className="text-sm text-slate-400">
-            Live normalized controller diagnostics throttled to ~60Hz independently of the engine hot loop.
-          </p>
+          <h1 className="text-2xl font-bold tracking-tight text-white">{t('tester.title')}</h1>
+          <p className="text-sm text-slate-400">{t('tester.subtitle')}</p>
         </div>
         <span
           className={`rounded-full px-3 py-1 text-xs font-medium ${
             livePreviewEnabled ? 'bg-emerald-500/15 text-emerald-300' : 'bg-slate-800 text-slate-400'
           }`}
         >
-          {livePreviewEnabled ? 'Live Stream Active (60Hz)' : 'Stream Paused'}
+          {livePreviewEnabled ? t('tester.liveActive') : t('tester.streamPaused')}
         </span>
       </div>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2 lg:grid-cols-4">
-        <StickVisualizer label="Left Stick" x={ls.x} y={ls.y} />
-        <StickVisualizer label="Right Stick" x={rs.x} y={rs.y} />
+        <StickVisualizer label={t('tester.leftStick')} x={ls.x} y={ls.y} />
+        <StickVisualizer label={t('tester.rightStick')} x={rs.x} y={rs.y} />
 
         <div className="rounded-xl border border-slate-800 bg-obsidian-900 p-4">
-          <div className="text-xs font-semibold text-slate-300">Triggers (0.0 – 1.0)</div>
+          <div className="text-xs font-semibold text-slate-300">{t('tester.triggers')}</div>
           <div className="mt-5 space-y-4">
             <div>
               <div className="flex justify-between text-xs text-slate-400">
-                <span>Left Trigger (LT / L2)</span>
+                <span>{t('tester.leftTrigger')}</span>
                 <span className="font-mono">{lt.toFixed(2)}</span>
               </div>
               <div className="mt-1.5 h-3 overflow-hidden rounded-full bg-obsidian-950">
@@ -67,7 +67,7 @@ export const InputTesterPage: React.FC = () => {
             </div>
             <div>
               <div className="flex justify-between text-xs text-slate-400">
-                <span>Right Trigger (RT / R2)</span>
+                <span>{t('tester.rightTrigger')}</span>
                 <span className="font-mono">{rt.toFixed(2)}</span>
               </div>
               <div className="mt-1.5 h-3 overflow-hidden rounded-full bg-obsidian-950">
@@ -78,22 +78,22 @@ export const InputTesterPage: React.FC = () => {
         </div>
 
         <div className="rounded-xl border border-slate-800 bg-obsidian-900 p-4">
-          <div className="text-xs font-semibold text-slate-300">Engine Diagnostics</div>
+          <div className="text-xs font-semibold text-slate-300">{t('tester.diagnostics')}</div>
           <dl className="mt-4 space-y-2 text-xs">
             <div className="flex justify-between">
-              <dt className="text-slate-400">Report Rate</dt>
+              <dt className="text-slate-400">{t('tester.reportRate')}</dt>
               <dd className="font-mono text-white">{(engineStatus?.metrics.report_rate_hz ?? 0).toFixed(1)} Hz</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">Avg Process Time</dt>
+              <dt className="text-slate-400">{t('tester.avgProcess')}</dt>
               <dd className="font-mono text-white">{(engineStatus?.metrics.avg_processing_us ?? 0).toFixed(1)} µs</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">Max Process Time</dt>
+              <dt className="text-slate-400">{t('tester.maxProcess')}</dt>
               <dd className="font-mono text-white">{(engineStatus?.metrics.max_processing_us ?? 0).toFixed(1)} µs</dd>
             </div>
             <div className="flex justify-between">
-              <dt className="text-slate-400">Missed Cycles</dt>
+              <dt className="text-slate-400">{t('tester.missedCycles')}</dt>
               <dd className="font-mono text-white">{engineStatus?.metrics.missed_cycles ?? 0}</dd>
             </div>
           </dl>
@@ -101,10 +101,10 @@ export const InputTesterPage: React.FC = () => {
       </div>
 
       <div className="rounded-xl border border-slate-800 bg-obsidian-900 p-5">
-        <div className="text-xs font-semibold text-slate-300">Pressed Buttons</div>
+        <div className="text-xs font-semibold text-slate-300">{t('tester.pressedButtons')}</div>
         <div className="mt-3 flex min-h-10 flex-wrap gap-2">
           {(liveInput?.pressed_buttons ?? []).length === 0 ? (
-            <span className="text-xs text-slate-500">Press buttons on a connected controller to inspect normalized IDs...</span>
+            <span className="text-xs text-slate-500">{t('tester.pressHint')}</span>
           ) : (
             liveInput?.pressed_buttons.map((b) => (
               <span

@@ -47,6 +47,8 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
         cl.right_stick_vks = compileStickKeys(layer.right_stick);
         cl.left_trigger = layer.left_trigger;
         cl.right_trigger = layer.right_trigger;
+        cl.gyro = layer.gyro;
+        cl.touchpad = layer.touchpad;
 
         for (const auto& m : layer.mappings) {
             for (const auto& a : m.activators) {
@@ -81,12 +83,27 @@ Result<profile::ValidationReport> MappingEngine::applyProfile(profile::Profile n
         std::scoped_lock lock(runtime_mutex_);
         macro_runner_.cancelAll();
         output_.releaseAllOwned();
-        if (virtual_manager_) virtual_manager_->resetToNeutral();
+        if (virtual_manager_) {
+            virtual_manager_->resetToNeutral();
+            const bool needs_virtual =
+                raw->output_mode == profile::OutputMode::VirtualController ||
+                raw->output_mode == profile::OutputMode::Hybrid;
+            if (needs_virtual) {
+                (void)virtual_manager_->ensureConnected();
+            } else if (virtual_manager_->isConnected()) {
+                virtual_manager_->disconnectSafe();
+            }
+        }
         activator_states_.assign(compiled->total_activator_states, activator::ActivatorRuntimeState{});
         layer_manager_.reset(raw->default_layer_id);
         last_seen_snapshot_ = compiled.get();
         mouse_frac_x_ = 0.0f;
         mouse_frac_y_ = 0.0f;
+        left_stick_smoother_.reset();
+        right_stick_smoother_.reset();
+        flick_stick_.reset();
+        gyro_processor_.reset();
+        touchpad_processor_.reset();
         if (haptic_active_ && on_haptic_) {
             on_haptic_(0.0f, 0.0f);
         }
@@ -152,6 +169,11 @@ void MappingEngine::resetRuntimeStateLocked() {
     std::fill(activator_states_.begin(), activator_states_.end(), activator::ActivatorRuntimeState{});
     mouse_frac_x_ = 0.0f;
     mouse_frac_y_ = 0.0f;
+    left_stick_smoother_.reset();
+    right_stick_smoother_.reset();
+    flick_stick_.reset();
+    gyro_processor_.reset();
+    touchpad_processor_.reset();
     if (haptic_active_ && on_haptic_) {
         on_haptic_(0.0f, 0.0f);
     }
@@ -336,9 +358,9 @@ void MappingEngine::processFrame(const ControllerState& state) {
     float desired_haptic_right = 0.0f;
     bool any_stick_haptic_enabled = false;
 
-    // Stick -> Keyboard (WASD / directional keys), Mouse (sub-pixel accumulated), or VirtualStick
-    auto applyStick = [&](const StickState& raw_stick, const profile::StickMapping& sm, const CompiledStickKeys& vks, bool is_left) {
-        const auto processed = analog::processStick(raw_stick, sm.config);
+    // Stick -> Keyboard (WASD / directional keys), Mouse (sub-pixel accumulated), FlickStick, or VirtualStick
+    auto applyStick = [&](const StickState& raw_stick, const profile::StickMapping& sm, const CompiledStickKeys& vks, analog::StickSmoother& smoother, bool is_left) {
+        const auto processed = smoother.update(analog::processStick(raw_stick, sm.config), sm.config.smoothing);
 
         if (sm.haptic_feedback && sm.haptic_strength > 0.0f) {
             any_stick_haptic_enabled = true;
@@ -376,6 +398,11 @@ void MappingEngine::processFrame(const ControllerState& state) {
             if (dx != 0 || dy != 0) {
                 output_.moveMouseRelative(dx, dy);
             }
+        } else if (sm.output_mode == profile::StickOutputMode::FlickStick) {
+            const int32_t dx = flick_stick_.update(processed, state.timestamp_ns, sm.flick_stick);
+            if (dx != 0) {
+                output_.moveMouseRelative(dx, 0);
+            }
         } else if (sm.output_mode == profile::StickOutputMode::VirtualStick) {
             has_virtual_output = true;
             if (is_left) virtual_state.left_stick = processed;
@@ -383,8 +410,39 @@ void MappingEngine::processFrame(const ControllerState& state) {
         }
     };
 
-    applyStick(state.left_stick, layer.left_stick, layer.left_stick_vks, true);
-    applyStick(state.right_stick, layer.right_stick, layer.right_stick_vks, false);
+    applyStick(state.left_stick, layer.left_stick, layer.left_stick_vks, left_stick_smoother_, true);
+    applyStick(state.right_stick, layer.right_stick, layer.right_stick_vks, right_stick_smoother_, false);
+
+    // Gyroscope processing (Gyro-to-Mouse / Gyro-to-Stick, gated by activation button)
+    if (state.gyro && layer.gyro.output_mode != sensors::GyroOutputMode::None) {
+        const auto gout = gyro_processor_.update(*state.gyro, effective_buttons, state.timestamp_ns, layer.gyro);
+        if (gout.active) {
+            if (layer.gyro.output_mode == sensors::GyroOutputMode::Mouse) {
+                if (gout.mouse_dx != 0 || gout.mouse_dy != 0) {
+                    output_.moveMouseRelative(gout.mouse_dx, gout.mouse_dy);
+                }
+            } else if (layer.gyro.output_mode == sensors::GyroOutputMode::VirtualRightStick) {
+                has_virtual_output = true;
+                virtual_state.right_stick = gout.stick;
+            } else if (layer.gyro.output_mode == sensors::GyroOutputMode::VirtualLeftStick) {
+                has_virtual_output = true;
+                virtual_state.left_stick = gout.stick;
+            }
+        }
+    }
+
+    // Touchpad processing (Touchpad-to-Mouse / Touchpad-to-Stick)
+    if (state.touchpad && layer.touchpad.output_mode != sensors::TouchpadOutputMode::None) {
+        const auto tout = touchpad_processor_.update(*state.touchpad, layer.touchpad);
+        if (layer.touchpad.output_mode == sensors::TouchpadOutputMode::Mouse) {
+            if (tout.mouse_dx != 0 || tout.mouse_dy != 0) {
+                output_.moveMouseRelative(tout.mouse_dx, tout.mouse_dy);
+            }
+        } else if (layer.touchpad.output_mode == sensors::TouchpadOutputMode::VirtualRightStick && tout.touching) {
+            has_virtual_output = true;
+            virtual_state.right_stick = tout.stick;
+        }
+    }
 
     if (on_haptic_) {
         if (desired_haptic_left > 0.0f || desired_haptic_right > 0.0f) {

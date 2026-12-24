@@ -3,6 +3,7 @@
 #include "openmapper/hidhide/hidhide_manager.hpp"
 #include "openmapper/output/keyboard_mouse_output.hpp"
 #include "openmapper/remap/mapping_engine.hpp"
+#include "openmapper/virtual_device/vigem_virtual_backend.hpp"
 #include "openmapper/virtual_device/virtual_device_manager.hpp"
 #include "openmapper/virtual_device/xbox360_report.hpp"
 
@@ -183,4 +184,68 @@ TEST(M2VirtualXbox360Test, HidHideRefusesToHideWithoutActiveVirtualOutput) {
     EXPECT_EQ(res.error().code, "VIRTUAL_OUTPUT_REQUIRED");
 
     std::filesystem::remove(tmp, ec);
+}
+
+TEST(M2VirtualXbox360Test, HidHideControlsDriverBlacklistWhitelistAndPreservesUserRules) {
+    class MockHidHideDriver final : public hidhide::IHidHideDriverClient {
+    public:
+        bool isDriverPresent() const noexcept override { return true; }
+        Result<std::vector<std::wstring>> getWhitelist() const override { return Result<std::vector<std::wstring>>::ok(whitelist); }
+        Result<void> setWhitelist(const std::vector<std::wstring>& entries) override {
+            whitelist = entries;
+            return Result<void>::ok();
+        }
+        Result<std::vector<std::wstring>> getBlacklist() const override { return Result<std::vector<std::wstring>>::ok(blacklist); }
+        Result<void> setBlacklist(const std::vector<std::wstring>& entries) override {
+            blacklist = entries;
+            return Result<void>::ok();
+        }
+        Result<bool> getActive() const override { return Result<bool>::ok(active); }
+        Result<void> setActive(bool a) override {
+            active = a;
+            return Result<void>::ok();
+        }
+        Result<std::wstring> currentProcessNtPath() const override {
+            return Result<std::wstring>::ok(L"\\Device\\HarddiskVolume3\\OpenMapper\\openmapper-core.exe");
+        }
+
+        std::vector<std::wstring> whitelist;
+        std::vector<std::wstring> blacklist{L"HID\\VID_1111&PID_2222\\USER_OWNED_RULE"};
+        bool active = false;
+    };
+
+    const auto tmp = std::filesystem::temp_directory_path() / "openmapper_test_hidhide_ioctl.json";
+    std::error_code ec;
+    std::filesystem::remove(tmp, ec);
+
+    auto mock = std::make_unique<MockHidHideDriver>();
+    auto* raw_mock = mock.get();
+    hidhide::HidHideManager hh(tmp, std::move(mock));
+
+    // Hide physical device with virtual output active
+    ASSERT_TRUE(hh.hideDevice("HID\\VID_054C&PID_0CE6\\OPENMAPPER_DEV", true).hasValue());
+    EXPECT_TRUE(raw_mock->active);
+    EXPECT_EQ(raw_mock->whitelist.size(), 1u);
+    EXPECT_EQ(raw_mock->blacklist.size(), 2u); // User rule + OpenMapper device
+
+    // Recover all owned -> removes ONLY OpenMapper device, preserves USER_OWNED_RULE!
+    EXPECT_EQ(hh.recoverAllOwned(), 1u);
+    ASSERT_EQ(raw_mock->blacklist.size(), 1u);
+    EXPECT_EQ(raw_mock->blacklist[0], L"HID\\VID_1111&PID_2222\\USER_OWNED_RULE");
+
+    std::filesystem::remove(tmp, ec);
+}
+
+TEST(M2VirtualXbox360Test, DefaultVigemBackendReportsGracefulStatusWithoutCrashing) {
+    auto backend = createDefaultVirtualControllerBackend();
+    ASSERT_NE(backend, nullptr);
+    EXPECT_FALSE(backend->name().empty());
+    EXPECT_FALSE(backend->statusMessage().empty());
+
+    // If ViGEmBus is not installed on this test host, connect() must fail cleanly without crashing.
+    if (!backend->isAvailable()) {
+        auto res = backend->connect();
+        EXPECT_FALSE(res.hasValue());
+        EXPECT_FALSE(backend->isConnected());
+    }
 }

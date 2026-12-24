@@ -37,6 +37,10 @@ ConnectionMode detectHidTransport(
     std::string_view device_path
 ) noexcept;
 
+// Official Microsoft check: returns true if a Windows HID device path belongs to an XInput
+// interface (contains "IG_"), so HidAdapter does not duplicate/misparsed XInput controllers.
+bool isXInputHidDevicePath(std::string_view device_path) noexcept;
+
 // Build a stable runtime device ID that differentiates multiple identical controllers.
 // Prefers hardware serial number; falls back to deterministic FNV-1a hash of the device path.
 std::string buildStableHidDeviceId(

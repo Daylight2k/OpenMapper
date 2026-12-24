@@ -127,6 +127,7 @@ std::string toString(StickOutputMode m) {
         case StickOutputMode::VirtualStick: return "VirtualStick";
         case StickOutputMode::Mouse: return "Mouse";
         case StickOutputMode::Keyboard: return "Keyboard";
+        case StickOutputMode::FlickStick: return "FlickStick";
     }
     return "None";
 }
@@ -135,7 +136,42 @@ StickOutputMode stickOutputModeFromString(std::string_view s) {
     if (s == "VirtualStick") return StickOutputMode::VirtualStick;
     if (s == "Mouse") return StickOutputMode::Mouse;
     if (s == "Keyboard") return StickOutputMode::Keyboard;
+    if (s == "FlickStick") return StickOutputMode::FlickStick;
     return StickOutputMode::None;
+}
+
+std::string toString(sensors::GyroOutputMode m) {
+    switch (m) {
+        case sensors::GyroOutputMode::None: return "None";
+        case sensors::GyroOutputMode::Mouse: return "Mouse";
+        case sensors::GyroOutputMode::VirtualRightStick: return "VirtualRightStick";
+        case sensors::GyroOutputMode::VirtualLeftStick: return "VirtualLeftStick";
+    }
+    return "None";
+}
+
+sensors::GyroOutputMode gyroOutputModeFromString(std::string_view s) {
+    if (s == "Mouse") return sensors::GyroOutputMode::Mouse;
+    if (s == "VirtualRightStick") return sensors::GyroOutputMode::VirtualRightStick;
+    if (s == "VirtualLeftStick") return sensors::GyroOutputMode::VirtualLeftStick;
+    return sensors::GyroOutputMode::None;
+}
+
+std::string toString(sensors::TouchpadOutputMode m) {
+    switch (m) {
+        case sensors::TouchpadOutputMode::None: return "None";
+        case sensors::TouchpadOutputMode::Mouse: return "Mouse";
+        case sensors::TouchpadOutputMode::VirtualRightStick: return "VirtualRightStick";
+        case sensors::TouchpadOutputMode::MultiZone: return "MultiZone";
+    }
+    return "None";
+}
+
+sensors::TouchpadOutputMode touchpadOutputModeFromString(std::string_view s) {
+    if (s == "Mouse") return sensors::TouchpadOutputMode::Mouse;
+    if (s == "VirtualRightStick") return sensors::TouchpadOutputMode::VirtualRightStick;
+    if (s == "MultiZone") return sensors::TouchpadOutputMode::MultiZone;
+    return sensors::TouchpadOutputMode::None;
 }
 
 std::string toString(analog::ResponseCurveType c) {
@@ -179,8 +215,10 @@ nlohmann::json stickToJson(const StickMapping& sm) {
     return {
         {"inner_deadzone", sm.config.inner_deadzone},
         {"outer_deadzone", sm.config.outer_deadzone},
+        {"anti_deadzone", sm.config.anti_deadzone},
         {"sensitivity_x", sm.config.sensitivity_x},
         {"sensitivity_y", sm.config.sensitivity_y},
+        {"smoothing", sm.config.smoothing},
         {"invert_x", sm.config.invert_x},
         {"invert_y", sm.config.invert_y},
         {"swap_axes", sm.config.swap_axes},
@@ -198,6 +236,8 @@ nlohmann::json stickToJson(const StickMapping& sm) {
         {"key_threshold", sm.key_threshold},
         {"haptic_feedback", sm.haptic_feedback},
         {"haptic_strength", sm.haptic_strength},
+        {"flick_counts_per_360", sm.flick_stick.counts_per_360},
+        {"flick_time_ms", sm.flick_stick.flick_time_ms},
     };
 }
 
@@ -205,8 +245,10 @@ StickMapping stickFromJson(const nlohmann::json& j) {
     StickMapping sm{};
     sm.config.inner_deadzone = j.value("inner_deadzone", 0.08f);
     sm.config.outer_deadzone = j.value("outer_deadzone", 0.98f);
+    sm.config.anti_deadzone  = j.value("anti_deadzone", 0.0f);
     sm.config.sensitivity_x  = j.value("sensitivity_x", 1.0f);
     sm.config.sensitivity_y  = j.value("sensitivity_y", 1.0f);
+    sm.config.smoothing      = j.value("smoothing", 0.0f);
     sm.config.invert_x       = j.value("invert_x", false);
     sm.config.invert_y       = j.value("invert_y", false);
     sm.config.swap_axes      = j.value("swap_axes", false);
@@ -224,7 +266,61 @@ StickMapping stickFromJson(const nlohmann::json& j) {
     sm.key_threshold         = j.value("key_threshold", 0.35f);
     sm.haptic_feedback       = j.value("haptic_feedback", false);
     sm.haptic_strength       = std::clamp(j.value("haptic_strength", 0.25f), 0.0f, 1.0f);
+    sm.flick_stick.counts_per_360 = j.value("flick_counts_per_360", 1600.0f);
+    sm.flick_stick.flick_time_ms  = j.value("flick_time_ms", 100.0f);
     return sm;
+}
+
+nlohmann::json gyroToJson(const sensors::GyroConfig& g) {
+    return {
+        {"output_mode", toString(g.output_mode)},
+        {"activation_button", std::string(openmapper::toString(g.activation_button))},
+        {"activation_invert", g.activation_invert},
+        {"sensitivity_x", g.sensitivity_x},
+        {"sensitivity_y", g.sensitivity_y},
+        {"deadzone_dps", g.deadzone_dps},
+        {"smoothing", g.smoothing},
+        {"invert_x", g.invert_x},
+        {"invert_y", g.invert_y},
+        {"counts_per_degree", g.counts_per_degree},
+        {"max_dps_for_stick", g.max_dps_for_stick},
+    };
+}
+
+sensors::GyroConfig gyroFromJson(const nlohmann::json& j) {
+    sensors::GyroConfig g{};
+    g.output_mode = gyroOutputModeFromString(j.value("output_mode", std::string("None")));
+    if (auto btn = buttonIdFromString(j.value("activation_button", std::string("NONE")))) {
+        g.activation_button = *btn;
+    }
+    g.activation_invert = j.value("activation_invert", false);
+    g.sensitivity_x = j.value("sensitivity_x", 1.0f);
+    g.sensitivity_y = j.value("sensitivity_y", 1.0f);
+    g.deadzone_dps = j.value("deadzone_dps", 1.5f);
+    g.smoothing = j.value("smoothing", 0.20f);
+    g.invert_x = j.value("invert_x", false);
+    g.invert_y = j.value("invert_y", false);
+    g.counts_per_degree = j.value("counts_per_degree", 1.5f);
+    g.max_dps_for_stick = j.value("max_dps_for_stick", 180.0f);
+    return g;
+}
+
+nlohmann::json touchpadToJson(const sensors::TouchpadConfig& t) {
+    return {
+        {"output_mode", toString(t.output_mode)},
+        {"mouse_sensitivity", t.mouse_sensitivity},
+        {"swipe_threshold", t.swipe_threshold},
+        {"split_four_zones", t.split_four_zones},
+    };
+}
+
+sensors::TouchpadConfig touchpadFromJson(const nlohmann::json& j) {
+    sensors::TouchpadConfig t{};
+    t.output_mode = touchpadOutputModeFromString(j.value("output_mode", std::string("None")));
+    t.mouse_sensitivity = j.value("mouse_sensitivity", 180.0f);
+    t.swipe_threshold = j.value("swipe_threshold", 0.25f);
+    t.split_four_zones = j.value("split_four_zones", false);
+    return t;
 }
 
 nlohmann::json actionToJson(const Action& a) {
@@ -360,14 +456,20 @@ nlohmann::json toJson(const Profile& p) {
                 {"LEFT_TRIGGER", {
                     {"inner_deadzone", layer.left_trigger.inner_deadzone},
                     {"outer_deadzone", layer.left_trigger.outer_deadzone},
-                    {"digital_threshold", layer.left_trigger.digital_threshold}
+                    {"digital_threshold", layer.left_trigger.digital_threshold},
+                    {"soft_pull_threshold", layer.left_trigger.soft_pull_threshold},
+                    {"full_pull_threshold", layer.left_trigger.full_pull_threshold}
                 }},
                 {"RIGHT_TRIGGER", {
                     {"inner_deadzone", layer.right_trigger.inner_deadzone},
                     {"outer_deadzone", layer.right_trigger.outer_deadzone},
-                    {"digital_threshold", layer.right_trigger.digital_threshold}
+                    {"digital_threshold", layer.right_trigger.digital_threshold},
+                    {"soft_pull_threshold", layer.right_trigger.soft_pull_threshold},
+                    {"full_pull_threshold", layer.right_trigger.full_pull_threshold}
                 }}
-            }}
+            }},
+            {"gyro", gyroToJson(layer.gyro)},
+            {"touchpad", touchpadToJson(layer.touchpad)}
         });
     }
 
@@ -477,13 +579,24 @@ Result<Profile> fromJson(const nlohmann::json& j) {
                 layer.left_trigger.inner_deadzone = tj.value("inner_deadzone", 0.05f);
                 layer.left_trigger.outer_deadzone = tj.value("outer_deadzone", 0.98f);
                 layer.left_trigger.digital_threshold = tj.value("digital_threshold", 0.50f);
+                layer.left_trigger.soft_pull_threshold = tj.value("soft_pull_threshold", 0.35f);
+                layer.left_trigger.full_pull_threshold = tj.value("full_pull_threshold", 0.85f);
             }
             if (lj["triggers"].contains("RIGHT_TRIGGER")) {
                 const auto& tj = lj["triggers"]["RIGHT_TRIGGER"];
                 layer.right_trigger.inner_deadzone = tj.value("inner_deadzone", 0.05f);
                 layer.right_trigger.outer_deadzone = tj.value("outer_deadzone", 0.98f);
                 layer.right_trigger.digital_threshold = tj.value("digital_threshold", 0.50f);
+                layer.right_trigger.soft_pull_threshold = tj.value("soft_pull_threshold", 0.35f);
+                layer.right_trigger.full_pull_threshold = tj.value("full_pull_threshold", 0.85f);
             }
+        }
+
+        if (lj.contains("gyro") && lj["gyro"].is_object()) {
+            layer.gyro = gyroFromJson(lj["gyro"]);
+        }
+        if (lj.contains("touchpad") && lj["touchpad"].is_object()) {
+            layer.touchpad = touchpadFromJson(lj["touchpad"]);
         }
 
         p.layers.push_back(std::move(layer));

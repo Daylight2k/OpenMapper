@@ -1,12 +1,15 @@
 #pragma once
 
 #include "openmapper/activator/activator_engine.hpp"
+#include "openmapper/analog/stick_processor.hpp"
 #include "openmapper/domain/result.hpp"
 #include "openmapper/domain/types.hpp"
 #include "openmapper/layer/layer_manager.hpp"
 #include "openmapper/macro_engine/macro_runner.hpp"
 #include "openmapper/output/output_sink.hpp"
 #include "openmapper/profile/profile.hpp"
+#include "openmapper/sensors/gyro_processor.hpp"
+#include "openmapper/sensors/touchpad_processor.hpp"
 #include "openmapper/virtual_device/virtual_device_manager.hpp"
 
 #include <atomic>
@@ -69,6 +72,8 @@ private:
         CompiledStickKeys right_stick_vks{};
         analog::TriggerConfig left_trigger{};
         analog::TriggerConfig right_trigger{};
+        sensors::GyroConfig gyro{};
+        sensors::TouchpadConfig touchpad{};
     };
 
     struct CompiledSnapshot {
@@ -95,6 +100,11 @@ private:
     const CompiledSnapshot* last_seen_snapshot_ = nullptr;
     float mouse_frac_x_ = 0.0f;
     float mouse_frac_y_ = 0.0f;
+    analog::StickSmoother left_stick_smoother_{};
+    analog::StickSmoother right_stick_smoother_{};
+    analog::FlickStickProcessor flick_stick_{};
+    sensors::GyroProcessor gyro_processor_{};
+    sensors::TouchpadProcessor touchpad_processor_{};
     bool haptic_active_ = false;
     float last_haptic_left_ = 0.0f;
     float last_haptic_right_ = 0.0f;

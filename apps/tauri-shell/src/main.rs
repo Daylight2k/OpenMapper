@@ -21,6 +21,9 @@ const CORE_FORCE_KILL_WAIT: Duration = Duration::from_secs(2);
 const PROCESS_SYNCHRONIZE: u32 = 0x0010_0000;
 const PROCESS_TERMINATE: u32 = 0x0001;
 const WAIT_OBJECT_0: u32 = 0x0000_0000;
+const ERROR_ALREADY_EXISTS: u32 = 183;
+const SW_SHOW: i32 = 5;
+const SW_RESTORE: i32 = 9;
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -28,6 +31,52 @@ extern "system" {
     fn WaitForSingleObject(handle: isize, milliseconds: u32) -> u32;
     fn TerminateProcess(handle: isize, exit_code: u32) -> i32;
     fn CloseHandle(handle: isize) -> i32;
+    fn CreateMutexW(attributes: *const std::ffi::c_void, initial_owner: i32, name: *const u16) -> isize;
+    fn GetLastError() -> u32;
+}
+
+#[link(name = "user32")]
+extern "system" {
+    fn FindWindowW(class_name: *const u16, window_name: *const u16) -> isize;
+    fn ShowWindow(hwnd: isize, cmd_show: i32) -> i32;
+    fn SetForegroundWindow(hwnd: isize) -> i32;
+}
+
+struct SingleInstanceGuard(isize);
+
+impl Drop for SingleInstanceGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            unsafe { CloseHandle(self.0) };
+        }
+    }
+}
+
+fn acquire_single_instance() -> Option<SingleInstanceGuard> {
+    let mut name: Vec<u16> = "Local\\OpenMapper_Desktop_Shell_SingleInstance_v1"
+        .encode_utf16()
+        .collect();
+    name.push(0);
+    let handle = unsafe { CreateMutexW(std::ptr::null(), 1, name.as_ptr()) };
+    if handle == 0 {
+        return Some(SingleInstanceGuard(0));
+    }
+    if unsafe { GetLastError() } == ERROR_ALREADY_EXISTS {
+        unsafe { CloseHandle(handle) };
+        // Bring existing OpenMapper window to foreground (even if hidden/minimized to tray).
+        let mut title: Vec<u16> = "OpenMapper".encode_utf16().collect();
+        title.push(0);
+        let hwnd = unsafe { FindWindowW(std::ptr::null(), title.as_ptr()) };
+        if hwnd != 0 {
+            unsafe {
+                ShowWindow(hwnd, SW_SHOW);
+                ShowWindow(hwnd, SW_RESTORE);
+                SetForegroundWindow(hwnd);
+            }
+        }
+        return None;
+    }
+    Some(SingleInstanceGuard(handle))
 }
 
 fn parse_shutdown_ack(resp: &Value) -> Result<u32, String> {
@@ -294,8 +343,11 @@ fn stop_core_gracefully(app: &AppHandle, timeout: Duration) -> Result<(), String
 }
 
 fn stop_core_and_exit(app: &AppHandle) {
-    let _ = stop_core_gracefully(app, CORE_SHUTDOWN_TIMEOUT);
-    app.exit(0);
+    let app_clone = app.clone();
+    std::thread::spawn(move || {
+        let _ = stop_core_gracefully(&app_clone, CORE_SHUTDOWN_TIMEOUT);
+        app_clone.exit(0);
+    });
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -336,14 +388,20 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
-fn hide_to_tray(app: AppHandle) {
+fn hide_to_tray(app: AppHandle) -> Result<(), String> {
     if let Some(win) = app.get_webview_window("main") {
-        let _ = win.hide();
+        win.hide().map_err(|e| format!("Failed to hide window: {e}"))?;
     }
+    Ok(())
 }
 
 #[tauri::command]
 fn quit_app(app: AppHandle) {
+    // Hide window immediately for snappy UX, then gracefully stop Core & exit on worker thread
+    // so we never block or deadlock the Win32/WebView2 main event loop.
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
     stop_core_and_exit(&app);
 }
 
@@ -416,6 +474,10 @@ fn get_post_update_verification(
 }
 
 fn main() {
+    let Some(_single_instance_guard) = acquire_single_instance() else {
+        return;
+    };
+
     let ipc = NamedPipeClient::new();
 
     // Launch openmapper-core.exe silently (no CMD window) if no engine is currently listening.
@@ -503,7 +565,9 @@ fn main() {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 // Delegate close decision to UI (ask first time, or follow saved tray/quit setting)
                 api.prevent_close();
-                let _ = window.emit("openmapper://close_requested", json!({}));
+                if window.app_handle().emit("openmapper://close_requested", json!({})).is_err() {
+                    stop_core_and_exit(window.app_handle());
+                }
             }
         })
         .run(tauri::generate_context!())

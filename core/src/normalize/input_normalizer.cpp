@@ -99,6 +99,20 @@ ControllerState parseDualSenseBody(std::span<const uint8_t> body, uint64_t times
         };
     }
 
+    // Touchpad finger 0 (DualSense body offset 32..35: [contact_byte, x_lo, x_hi|y_lo, y_hi], 1920x1080)
+    if (body.size() >= 36) {
+        const uint8_t contact = body[32];
+        const bool active = (contact & 0x80u) == 0; // Bit 7 = 0 means finger is touching
+        const uint16_t raw_x = static_cast<uint16_t>(body[33] | ((body[34] & 0x0Fu) << 8));
+        const uint16_t raw_y = static_cast<uint16_t>((body[34] >> 4) | (body[35] << 4));
+        s.touchpad = TouchPoint{
+            active,
+            static_cast<uint8_t>(contact & 0x7Fu),
+            std::clamp(static_cast<float>(raw_x) / 1920.0f, 0.0f, 1.0f),
+            std::clamp(static_cast<float>(raw_y) / 1080.0f, 0.0f, 1.0f),
+        };
+    }
+
     return s;
 }
 
