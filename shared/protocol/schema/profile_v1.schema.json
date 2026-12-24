@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openmapper.local/schemas/profile_v1.schema.json",
+  "title": "OpenMapper Profile Schema v1",
+  "type": "object",
+  "required": ["schema_version", "id", "name", "default_layer_id", "layers"],
+  "properties": {
+    "schema_version": { "const": 1 },
+    "id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "name": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "game_executables": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "default_layer_id": { "type": "string", "minLength": 1 },
+    "output": {
+      "type": "object",
+      "properties": {
+        "mode": { "enum": ["keyboard_mouse", "virtual_controller", "hybrid"] },
+        "virtual_type": { "enum": ["None", "Xbox360", "DualShock4"] }
+      }
+    },
+    "layers": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "required": ["id", "name", "mappings"],
+        "properties": {
+          "id": { "type": "string", "minLength": 1 },
+          "name": { "type": "string", "minLength": 1 },
+          "mappings": { "type": "array" },
+          "sticks": { "type": "object" },
+          "triggers": { "type": "object" }
+        }
+      }
+    }
+  }
+}

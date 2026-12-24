@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://openmapper.local/schemas/ipc_v1.schema.json",
+  "title": "OpenMapper IPC Protocol v1",
+  "type": "object",
+  "required": ["protocol_version", "type"],
+  "properties": {
+    "protocol_version": { "const": 1 },
+    "type": { "enum": ["request", "response", "event"] },
+    "id": { "type": "string" },
+    "command": {
+      "enum": [
+        "get_engine_status",
+        "get_connected_devices",
+        "get_device_capabilities",
+        "list_profiles",
+        "get_profile",
+        "save_profile",
+        "delete_profile",
+        "apply_profile",
+        "get_active_profile",
+        "set_live_preview",
+        "emergency_stop"
+      ]
+    },
+    "event": {
+      "enum": [
+        "device_list_changed",
+        "live_input_state",
+        "engine_status_changed",
+        "profile_apply_failed"
+      ]
+    },
+    "ok": { "type": "boolean" },
+    "payload": { "type": "object" },
+    "error": { "type": ["string", "null"] }
+  }
+}

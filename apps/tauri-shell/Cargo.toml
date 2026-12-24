@@ -1,0 +1,17 @@
+[package]
+name = "openmapper-shell"
+version = "2.0.0"
+description = "OpenMapper 2.0 Thin Tauri v2 Desktop Shell (IPC glue only)"
+edition = "2021"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
+[dependencies]
+tauri = { version = "2", features = [] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"

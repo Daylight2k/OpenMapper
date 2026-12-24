@@ -1,0 +1,57 @@
+name: CI (Windows x64)
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+    branches: [main, master]
+
+jobs:
+  build-and-test:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup MSVC x64 developer environment
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: x64
+
+      - name: Setup Ninja
+        uses: seanmiddleditch/gha-setup-ninja@v6
+
+      - name: Configure & Build C++20 Core
+        run: |
+          cmake --preset windows-x64-release
+          cmake --build --preset windows-x64-release
+
+      - name: Run C++ GoogleTest Suite
+        run: ctest --preset windows-x64-release --output-on-failure
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: ui/package-lock.json
+
+      - name: Install & Build React UI
+        run: |
+          npm --prefix ui ci
+          npm --prefix ui run build
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo dependencies
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/tauri-shell
+
+      - name: Check Tauri v2 Desktop Shell
+        run: cargo check --manifest-path apps/tauri-shell/Cargo.toml

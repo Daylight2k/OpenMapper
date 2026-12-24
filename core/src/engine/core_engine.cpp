@@ -1,0 +1,473 @@
+#include "openmapper/engine/core_engine.hpp"
+#include "openmapper/input/hid_adapter.hpp"
+#include "openmapper/input/xinput_adapter.hpp"
+
+#include <spdlog/spdlog.h>
+
+#include <chrono>
+#include <cmath>
+
+namespace openmapper::engine {
+
+namespace {
+
+nlohmann::json capabilitiesToJson(const DeviceCapabilities& c) {
+    return {
+        {"stick_count", c.stick_count},
+        {"trigger_count", c.trigger_count},
+        {"analog_triggers", c.analog_triggers},
+        {"has_dpad", c.has_dpad},
+        {"has_gyro", c.has_gyro},
+        {"has_accelerometer", c.has_accelerometer},
+        {"has_touchpad", c.has_touchpad},
+        {"has_rumble", c.has_rumble},
+        {"has_led", c.has_led},
+        {"has_battery", c.has_battery},
+        {"has_adaptive_triggers", c.has_adaptive_triggers},
+        {"extra_button_count", c.extra_button_count}
+    };
+}
+
+nlohmann::json deviceInfoToJson(const DeviceInfo& d) {
+    nlohmann::json j = {
+        {"id", d.id},
+        {"name", d.name},
+        {"family", std::string(toString(d.family))},
+        {"connection_mode", std::string(toString(d.connection_mode))},
+        {"vendor_id", d.vendor_id},
+        {"product_id", d.product_id},
+        {"serial_number", d.serial_number},
+        {"backend", d.backend},
+        {"connected", d.connected},
+        {"is_virtual", d.is_virtual},
+        {"capabilities", capabilitiesToJson(d.capabilities)}
+    };
+    if (d.battery_percent) j["battery_percent"] = *d.battery_percent;
+    else j["battery_percent"] = nullptr;
+    return j;
+}
+
+nlohmann::json controllerStateToJson(const std::string& device_id, const ControllerState& s) {
+    nlohmann::json pressed = nlohmann::json::array();
+    constexpr ButtonId all_buttons[] = {
+        ButtonId::BtnSouth, ButtonId::BtnEast, ButtonId::BtnWest, ButtonId::BtnNorth,
+        ButtonId::BtnLb, ButtonId::BtnRb, ButtonId::BtnSelect, ButtonId::BtnStart,
+        ButtonId::BtnGuide, ButtonId::BtnL3, ButtonId::BtnR3,
+        ButtonId::DpadUp, ButtonId::DpadDown, ButtonId::DpadLeft, ButtonId::DpadRight,
+        ButtonId::BtnTouchpad, ButtonId::BtnCapture, ButtonId::BtnLt, ButtonId::BtnRt
+    };
+    for (ButtonId b : all_buttons) {
+        if (hasButton(s.buttons, b)) pressed.push_back(std::string(toString(b)));
+    }
+
+    nlohmann::json j = {
+        {"device_id", device_id},
+        {"buttons_mask", s.buttons},
+        {"pressed_buttons", pressed},
+        {"left_stick", {{"x", s.left_stick.x}, {"y", s.left_stick.y}}},
+        {"right_stick", {{"x", s.right_stick.x}, {"y", s.right_stick.y}}},
+        {"left_trigger", s.left_trigger},
+        {"right_trigger", s.right_trigger},
+        {"timestamp_ns", s.timestamp_ns}
+    };
+    if (s.gyro) {
+        j["gyro"] = {{"pitch", s.gyro->pitch}, {"yaw", s.gyro->yaw}, {"roll", s.gyro->roll}};
+    }
+    return j;
+}
+
+nlohmann::json engineStatusToJson(const EngineStatus& st, const std::string& active_game_title) {
+    return {
+        {"running", st.running},
+        {"remapping_enabled", st.remapping_enabled},
+        {"live_preview_enabled", st.live_preview_enabled},
+        {"active_profile_id", st.active_profile_id},
+        {"active_profile_name", st.active_profile_name},
+        {"active_layer_id", st.active_layer_id},
+        {"active_game_title", active_game_title},
+        {"virtual_backend_name", st.virtual_backend_name},
+        {"virtual_backend_available", st.virtual_backend_available},
+        {"virtual_backend_status", st.virtual_backend_status},
+        {"connected_device_count", st.connected_device_count},
+        {"metrics", {
+            {"report_rate_hz", st.metrics.report_rate_hz},
+            {"avg_processing_us", st.metrics.avg_processing_us},
+            {"max_processing_us", st.metrics.max_processing_us},
+            {"total_cycles", st.metrics.total_cycles},
+            {"missed_cycles", st.metrics.missed_cycles}
+        }}
+    };
+}
+
+} // namespace
+
+CoreEngine::CoreEngine(std::filesystem::path profile_dir)
+    : virtual_backend_(std::make_unique<virtual_device::NullVirtualControllerBackend>()),
+      profile_store_(profile_dir),
+      game_library_(profile_dir.parent_path() / "games.json"),
+      foreground_monitor_([this](const game_monitor::ForegroundWindowInfo& info) {
+          onForegroundWindowChanged(info);
+      }),
+      mapping_engine_(kb_mouse_output_),
+      ipc_server_([this](const std::string& cmd, const nlohmann::json& payload) {
+          return handleIpcCommand(cmd, payload);
+      }) {
+    device_manager_.registerAdapter(std::make_unique<input::XInputAdapter>());
+    device_manager_.registerAdapter(std::make_unique<input::HidAdapter>());
+
+    if (profile_store_.listProfiles().empty()) {
+        auto def = profile::createDefaultDesktopProfile();
+        profile_store_.saveProfile(def);
+        mapping_engine_.applyProfile(std::move(def));
+    } else {
+        auto def = profile_store_.loadProfile("desktop-default");
+        if (def) {
+            mapping_engine_.applyProfile(std::move(def.value()));
+        } else {
+            mapping_engine_.applyProfile(profile::createDefaultDesktopProfile());
+        }
+    }
+}
+
+CoreEngine::~CoreEngine() {
+    stop();
+}
+
+void CoreEngine::start() {
+    if (running_.exchange(true)) return;
+    spdlog::info("Starting OpenMapper 2.0 Core Engine...");
+    ipc_server_.start();
+    foreground_monitor_.start();
+    input_thread_ = std::jthread([this](std::stop_token st) { inputLoop(st); });
+}
+
+void CoreEngine::stop() {
+    if (!running_.exchange(false)) return;
+    spdlog::info("Stopping OpenMapper 2.0 Core Engine...");
+    foreground_monitor_.stop();
+    input_thread_.request_stop();
+    if (input_thread_.joinable()) {
+        input_thread_.join();
+    }
+    ipc_server_.stop();
+    mapping_engine_.emergencyStop();
+}
+
+EngineStatus CoreEngine::getStatus() const {
+    EngineStatus st{};
+    st.running = running_.load(std::memory_order_acquire);
+    st.remapping_enabled = mapping_engine_.isRemappingEnabled();
+    st.live_preview_enabled = live_preview_.load(std::memory_order_acquire);
+    if (auto p = mapping_engine_.activeProfile()) {
+        st.active_profile_id = p->id;
+        st.active_profile_name = p->name;
+    }
+    st.active_layer_id = mapping_engine_.activeLayerId();
+    st.virtual_backend_name = std::string(virtual_backend_->name());
+    st.virtual_backend_available = virtual_backend_->isAvailable();
+    st.virtual_backend_status = virtual_backend_->statusMessage();
+    st.connected_device_count = static_cast<uint32_t>(device_manager_.getConnectedDevices().size());
+    st.metrics = metrics_.snapshot();
+    return st;
+}
+
+void CoreEngine::onForegroundWindowChanged(const game_monitor::ForegroundWindowInfo& info) {
+    // Ignore OpenMapper's own UI window so switching to edit profiles does not unexpectedly overwrite them.
+    if (info.executable_name == "openmapper-shell.exe" || info.executable_name == "openmapper-core.exe") {
+        return;
+    }
+
+    std::optional<game_monitor::GameEntry> matched;
+    game_monitor::FallbackPolicy fallback = game_monitor::FallbackPolicy::DesktopProfile;
+    {
+        std::scoped_lock lock(game_mutex_);
+        matched = game_library_.matchExecutable(info.executable_path);
+        fallback = game_library_.fallbackPolicy();
+    }
+
+    if (matched && !matched->assigned_profile_id.empty()) {
+        auto current = mapping_engine_.activeProfile();
+        if (!current || current->id != matched->assigned_profile_id) {
+            if (auto loaded = profile_store_.loadProfile(matched->assigned_profile_id)) {
+                if (mapping_engine_.applyProfile(loaded.value())) {
+                    {
+                        std::scoped_lock lock(game_mutex_);
+                        active_game_title_ = matched->title;
+                        active_game_exe_ = info.executable_name;
+                    }
+                    spdlog::info("Auto-switched profile to '{}' for game '{}' ({})",
+                                 loaded.value().name, matched->title, info.executable_name);
+                    ipc_server_.emitEvent("profile_auto_switched", {
+                        {"game_id", matched->id},
+                        {"game_title", matched->title},
+                        {"executable", info.executable_name},
+                        {"profile_id", loaded.value().id},
+                        {"profile_name", loaded.value().name}
+                    });
+                    ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), matched->title));
+                }
+            }
+        }
+    } else if (fallback == game_monitor::FallbackPolicy::DesktopProfile) {
+        auto current = mapping_engine_.activeProfile();
+        if (current && current->id != "desktop-default") {
+            if (auto def = profile_store_.loadProfile("desktop-default")) {
+                if (mapping_engine_.applyProfile(def.value())) {
+                    {
+                        std::scoped_lock lock(game_mutex_);
+                        active_game_title_.clear();
+                        active_game_exe_ = info.executable_name;
+                    }
+                    spdlog::info("Foreground left game; reverted to Desktop Default profile.");
+                    ipc_server_.emitEvent("profile_auto_switched", {
+                        {"game_id", ""},
+                        {"game_title", "Desktop"},
+                        {"executable", info.executable_name},
+                        {"profile_id", def.value().id},
+                        {"profile_name", def.value().name}
+                    });
+                    ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), ""));
+                }
+            }
+        }
+    }
+}
+
+void CoreEngine::inputLoop(std::stop_token st) {
+    using clock = std::chrono::steady_clock;
+    auto last_discovery = clock::now() - std::chrono::seconds(5);
+    auto last_preview_emit = clock::now();
+    bool had_device = false;
+
+    while (!st.stop_requested()) {
+        const auto cycle_start = clock::now();
+
+        if (cycle_start - last_discovery >= std::chrono::seconds(1)) {
+            last_discovery = cycle_start;
+            if (device_manager_.refreshDevices()) {
+                auto devs = device_manager_.getConnectedDevices();
+                nlohmann::json arr = nlohmann::json::array();
+                for (const auto& d : devs) arr.push_back(deviceInfoToJson(d));
+                ipc_server_.emitEvent("device_list_changed", {{"devices", arr}});
+
+                if (had_device && devs.empty()) {
+                    spdlog::warn("All controllers disconnected; releasing owned outputs.");
+                    mapping_engine_.onDeviceDisconnected();
+                }
+                had_device = !devs.empty();
+            }
+        }
+
+        const auto devices = device_manager_.getConnectedDevices();
+        if (!devices.empty()) {
+            // Poll all connected devices; prefer whichever has active input for live preview & mapping.
+            std::optional<ControllerState> preview_state;
+            std::string preview_device_id;
+
+            for (const auto& dev : devices) {
+                if (auto state = device_manager_.pollDevice(dev.id)) {
+                    const bool has_activity =
+                        state->buttons != 0 ||
+                        std::abs(state->left_stick.x) > 0.15f || std::abs(state->left_stick.y) > 0.15f ||
+                        std::abs(state->right_stick.x) > 0.15f || std::abs(state->right_stick.y) > 0.15f ||
+                        state->left_trigger > 0.1f || state->right_trigger > 0.1f;
+
+                    if (!preview_state || has_activity) {
+                        preview_state = *state;
+                        preview_device_id = dev.id;
+                    }
+                }
+            }
+
+            if (preview_state) {
+                mapping_engine_.processFrame(*preview_state);
+
+                const auto cycle_end = clock::now();
+                const double proc_us = std::chrono::duration<double, std::micro>(cycle_end - cycle_start).count();
+                const uint64_t now_ns = static_cast<uint64_t>(
+                    std::chrono::duration_cast<std::chrono::nanoseconds>(cycle_end.time_since_epoch()).count()
+                );
+                metrics_.recordCycle(proc_us, now_ns, proc_us > 4000.0);
+
+                if (live_preview_.load(std::memory_order_acquire) &&
+                    (cycle_end - last_preview_emit) >= std::chrono::milliseconds(16)) {
+                    last_preview_emit = cycle_end;
+                    ipc_server_.emitEvent("live_input_state", controllerStateToJson(preview_device_id, *preview_state));
+                }
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+    }
+}
+
+nlohmann::json CoreEngine::handleIpcCommand(const std::string& command, const nlohmann::json& payload) {
+    auto currentGameTitle = [&]() {
+        std::scoped_lock lock(game_mutex_);
+        return active_game_title_;
+    };
+
+    if (command == "get_engine_status") {
+        return engineStatusToJson(getStatus(), currentGameTitle());
+    }
+    if (command == "get_connected_devices") {
+        device_manager_.refreshDevices();
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& d : device_manager_.getConnectedDevices()) {
+            arr.push_back(deviceInfoToJson(d));
+        }
+        return {{"devices", arr}};
+    }
+    if (command == "get_device_capabilities") {
+        const std::string id = payload.value("device_id", std::string());
+        auto dev = device_manager_.getDevice(id);
+        if (!dev) return {{"__error", "Device not found: " + id}};
+        return capabilitiesToJson(dev->capabilities);
+    }
+    if (command == "test_rumble") {
+        const std::string id = payload.value("device_id", std::string());
+        const float left = payload.value("left_motor", 0.5f);
+        const float right = payload.value("right_motor", 0.5f);
+        const uint32_t duration_ms = std::min(payload.value("duration_ms", 250u), 1500u);
+        auto res = device_manager_.setRumble(id, left, right);
+        if (!res) return {{"__error", res.error().message}};
+        std::thread([this, id, duration_ms]() {
+            std::this_thread::sleep_for(std::chrono::milliseconds(duration_ms));
+            device_manager_.setRumble(id, 0.0f, 0.0f);
+        }).detach();
+        return {{"rumble_started", true}};
+    }
+    if (command == "list_profiles") {
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& s : profile_store_.listProfiles()) {
+            arr.push_back({
+                {"id", s.id},
+                {"name", s.name},
+                {"controller_family", std::string(toString(s.controller_family))},
+                {"layer_count", s.layer_count},
+                {"mapping_count", s.mapping_count}
+            });
+        }
+        return {{"profiles", arr}};
+    }
+    if (command == "get_profile") {
+        const std::string id = payload.value("profile_id", std::string());
+        auto res = profile_store_.loadProfile(id);
+        if (!res) return {{"__error", res.error().message}};
+        return profile::toJson(res.value());
+    }
+    if (command == "save_profile") {
+        if (!payload.contains("profile")) return {{"__error", "Missing profile field."}};
+        auto parsed = profile::fromJson(payload["profile"]);
+        if (!parsed) return {{"__error", parsed.error().message}};
+        auto saved = profile_store_.saveProfile(parsed.value());
+        if (!saved) return {{"__error", saved.error().message}};
+        return {{"profile_id", parsed.value().id}, {"warnings", saved.value().warnings}};
+    }
+    if (command == "delete_profile") {
+        const std::string id = payload.value("profile_id", std::string());
+        auto res = profile_store_.deleteProfile(id);
+        if (!res) return {{"__error", res.error().message}};
+        return {{"deleted", true}};
+    }
+    if (command == "apply_profile") {
+        if (!payload.contains("profile")) return {{"__error", "Missing profile field."}};
+        auto parsed = profile::fromJson(payload["profile"]);
+        if (!parsed) return {{"__error", parsed.error().message}};
+        auto applied = mapping_engine_.applyProfile(parsed.value());
+        if (!applied) {
+            ipc_server_.emitEvent("profile_apply_failed", {
+                {"profile_id", parsed.value().id},
+                {"errors", nlohmann::json::array({applied.error().message})}
+            });
+            return {{"__error", applied.error().message}};
+        }
+        profile_store_.saveProfile(parsed.value());
+        mapping_engine_.setRemappingEnabled(true);
+        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle()));
+        return {
+            {"applied", true},
+            {"profile_id", parsed.value().id},
+            {"warnings", applied.value().warnings}
+        };
+    }
+    if (command == "get_active_profile") {
+        auto p = mapping_engine_.activeProfile();
+        if (!p) return {{"profile", nullptr}};
+        return {{"profile", profile::toJson(*p)}};
+    }
+    if (command == "list_games") {
+        std::scoped_lock lock(game_mutex_);
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& g : game_library_.listGames()) arr.push_back(game_monitor::gameEntryToJson(g));
+        return {
+            {"games", arr},
+            {"fallback_policy", game_library_.fallbackPolicy() == game_monitor::FallbackPolicy::KeepLastGameProfile ? "keep_last" : "desktop_profile"}
+        };
+    }
+    if (command == "scan_installed_games") {
+        std::scoped_lock lock(game_mutex_);
+        auto games = game_library_.scanInstalledGames();
+        nlohmann::json arr = nlohmann::json::array();
+        for (const auto& g : games) arr.push_back(game_monitor::gameEntryToJson(g));
+        return {{"games", arr}};
+    }
+    if (command == "add_game") {
+        std::scoped_lock lock(game_mutex_);
+        auto res = game_library_.addManualGame(
+            payload.value("title", std::string()),
+            payload.value("executable_path", std::string())
+        );
+        if (!res) return {{"__error", res.error().message}};
+        return game_monitor::gameEntryToJson(res.value());
+    }
+    if (command == "assign_game_profile") {
+        std::scoped_lock lock(game_mutex_);
+        auto res = game_library_.assignProfile(
+            payload.value("game_id", std::string()),
+            payload.value("profile_id", std::string())
+        );
+        if (!res) return {{"__error", res.error().message}};
+        return {{"assigned", true}};
+    }
+    if (command == "delete_game") {
+        std::scoped_lock lock(game_mutex_);
+        auto res = game_library_.removeGame(payload.value("game_id", std::string()));
+        if (!res) return {{"__error", res.error().message}};
+        return {{"deleted", true}};
+    }
+    if (command == "set_fallback_policy") {
+        std::scoped_lock lock(game_mutex_);
+        const std::string pol = payload.value("policy", std::string("desktop_profile"));
+        game_library_.setFallbackPolicy(
+            pol == "keep_last" ? game_monitor::FallbackPolicy::KeepLastGameProfile
+                               : game_monitor::FallbackPolicy::DesktopProfile
+        );
+        return {{"fallback_policy", pol}};
+    }
+    if (command == "set_live_preview") {
+        const bool enabled = payload.value("enabled", false);
+        live_preview_.store(enabled, std::memory_order_release);
+        return {{"enabled", enabled}};
+    }
+    if (command == "set_remapping_enabled") {
+        const bool enabled = payload.value("enabled", true);
+        mapping_engine_.setRemappingEnabled(enabled);
+        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle()));
+        return {{"remapping_enabled", enabled}};
+    }
+    if (command == "emergency_stop") {
+        mapping_engine_.emergencyStop();
+        ipc_server_.emitEvent("engine_status_changed", engineStatusToJson(getStatus(), currentGameTitle()));
+        return {
+            {"stopped", true},
+            {"released_owned_outputs", true},
+            {"remapping_enabled", false}
+        };
+    }
+
+    return {{"__error", "Unknown command: " + command}};
+}
+
+} // namespace openmapper::engine

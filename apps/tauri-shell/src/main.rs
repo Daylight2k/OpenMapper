@@ -1,0 +1,183 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod ipc_client;
+
+use ipc_client::NamedPipeClient;
+use serde_json::Value;
+use std::path::PathBuf;
+use std::process::{Child, Command};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tauri::{Manager, State};
+
+struct AppState {
+    ipc: Arc<NamedPipeClient>,
+    core_child: Mutex<Option<Child>>,
+}
+
+#[repr(C)]
+struct OpenFileNameW {
+    l_struct_size: u32,
+    hwnd_owner: isize,
+    h_instance: isize,
+    lpstr_filter: *const u16,
+    lpstr_custom_filter: *mut u16,
+    n_max_cust_filter: u32,
+    n_filter_index: u32,
+    lpstr_file: *mut u16,
+    n_max_file: u32,
+    lpstr_file_title: *mut u16,
+    n_max_file_title: u32,
+    lpstr_initial_dir: *const u16,
+    lpstr_title: *const u16,
+    flags: u32,
+    n_file_offset: u16,
+    n_file_extension: u16,
+    lpstr_def_ext: *const u16,
+    l_cust_data: isize,
+    lpfn_hook: isize,
+    lp_template_name: *const u16,
+    pv_reserved: *mut std::ffi::c_void,
+    dw_reserved: u32,
+    flags_ex: u32,
+}
+
+#[link(name = "comdlg32")]
+extern "system" {
+    fn GetOpenFileNameW(lpofn: *mut OpenFileNameW) -> i32;
+}
+
+fn open_exe_file_dialog() -> Option<String> {
+    let filter: Vec<u16> = "Game Executables (*.exe)\0*.exe\0All Files (*.*)\0*.*\0\0"
+        .encode_utf16()
+        .collect();
+    let title: Vec<u16> = "Select Game Executable (.exe)\0".encode_utf16().collect();
+    let mut file_buf = vec![0u16; 1024];
+
+    // OFN_PATHMUSTEXIST (0x800) | OFN_FILEMUSTEXIST (0x1000) | OFN_NOCHANGEDIR (0x8)
+    let mut ofn = OpenFileNameW {
+        l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+        hwnd_owner: 0,
+        h_instance: 0,
+        lpstr_filter: filter.as_ptr(),
+        lpstr_custom_filter: std::ptr::null_mut(),
+        n_max_cust_filter: 0,
+        n_filter_index: 1,
+        lpstr_file: file_buf.as_mut_ptr(),
+        n_max_file: file_buf.len() as u32,
+        lpstr_file_title: std::ptr::null_mut(),
+        n_max_file_title: 0,
+        lpstr_initial_dir: std::ptr::null(),
+        lpstr_title: title.as_ptr(),
+        flags: 0x0000_1808,
+        n_file_offset: 0,
+        n_file_extension: 0,
+        lpstr_def_ext: std::ptr::null(),
+        l_cust_data: 0,
+        lpfn_hook: 0,
+        lp_template_name: std::ptr::null(),
+        pv_reserved: std::ptr::null_mut(),
+        dw_reserved: 0,
+        flags_ex: 0,
+    };
+
+    let ok = unsafe { GetOpenFileNameW(&mut ofn) };
+    if ok == 0 {
+        return None;
+    }
+
+    let len = file_buf.iter().position(|&c| c == 0).unwrap_or(file_buf.len());
+    let path = String::from_utf16_lossy(&file_buf[..len]);
+    if path.is_empty() {
+        None
+    } else {
+        Some(path)
+    }
+}
+
+fn locate_core_binary() -> Option<PathBuf> {
+    let mut candidates = vec![
+        PathBuf::from("openmapper-core.exe"),
+        PathBuf::from("../../build/windows-x64-release/apps/engine-host/openmapper-core.exe"),
+        PathBuf::from("../../build/windows-x64-debug/apps/engine-host/openmapper-core.exe"),
+    ];
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.insert(0, dir.join("openmapper-core.exe"));
+        }
+    }
+    candidates.into_iter().find(|p| p.exists())
+}
+
+#[tauri::command]
+fn core_ipc_command(
+    state: State<'_, AppState>,
+    command: String,
+    payload: Value,
+) -> Result<Value, String> {
+    state.ipc.send_command(&command, payload)
+}
+
+#[tauri::command]
+async fn pick_game_executable() -> Result<Option<String>, String> {
+    tauri::async_runtime::spawn_blocking(open_exe_file_dialog)
+        .await
+        .map_err(|e| format!("Failed to open file dialog: {e}"))
+}
+
+#[tauri::command]
+fn open_external_url(url: String) -> Result<(), String> {
+    if !url.starts_with("https://") {
+        return Err("Only https:// URLs are allowed.".to_string());
+    }
+    Command::new("cmd")
+        .args(["/C", "start", "", &url])
+        .spawn()
+        .map_err(|e| format!("Failed to open browser: {e}"))?;
+    Ok(())
+}
+
+fn main() {
+    let ipc = NamedPipeClient::new();
+
+    // Launch openmapper-core.exe if no engine is currently listening on the Named Pipe.
+    let child = if !NamedPipeClient::wait_for_pipe(Duration::from_millis(200)) {
+        locate_core_binary().and_then(|bin| Command::new(bin).spawn().ok())
+    } else {
+        None
+    };
+
+    if child.is_some() {
+        let _ = NamedPipeClient::wait_for_pipe(Duration::from_secs(3));
+    }
+
+    let state = AppState {
+        ipc,
+        core_child: Mutex::new(child),
+    };
+
+    tauri::Builder::default()
+        .manage(state)
+        .setup(|app| {
+            NamedPipeClient::spawn_event_listener(app.handle().clone());
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            core_ipc_command,
+            pick_game_executable,
+            open_external_url
+        ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                if let Some(st) = window.try_state::<AppState>() {
+                    if let Ok(mut guard) = st.core_child.lock() {
+                        if let Some(mut c) = guard.take() {
+                            let _ = c.kill();
+                        }
+                    }
+                }
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("error while running OpenMapper desktop shell");
+}

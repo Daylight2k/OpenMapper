@@ -1,0 +1,38 @@
+# CMake / C++ build artifacts
+build/
+out/
+release-stage/
+vcpkg_installed/
+compile_commands.json
+*.obj
+*.o
+*.pdb
+*.ilk
+*.exp
+*.lib
+*.dll
+*.exe
+*.suo
+*.user
+.vs/
+
+# Node / React UI
+ui/node_modules/
+ui/dist/
+ui/.vite/
+npm-debug.log*
+yarn-debug.log*
+pnpm-debug.log*
+
+# Rust / Tauri
+apps/tauri-shell/target/
+apps/tauri-shell/gen/
+
+# OS / Editor / Runtime logs
+*.log
+*.tmp
+.DS_Store
+Thumbs.db
+desktop.ini
+.idea/
+*.swp

@@ -1,0 +1,169 @@
+#pragma once
+
+#include "openmapper/analog/stick_processor.hpp"
+#include "openmapper/domain/result.hpp"
+#include "openmapper/domain/types.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <nlohmann/json.hpp>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace openmapper::profile {
+
+constexpr int kCurrentSchemaVersion = 1;
+constexpr size_t kMaxProfileBytes = 256 * 1024;
+constexpr size_t kMaxMacroSteps = 64;
+
+enum class OutputMode : uint8_t {
+    KeyboardMouse = 0,
+    VirtualController,
+    Hybrid
+};
+
+enum class VirtualControllerType : uint8_t {
+    None = 0,
+    Xbox360,
+    DualShock4
+};
+
+enum class ActivatorType : uint8_t {
+    SinglePress = 0,
+    Hold,
+    LongPress,
+    DoublePress,
+    Toggle,
+    Turbo
+};
+
+enum class ActionType : uint8_t {
+    None = 0,
+    Key,
+    MouseButton,
+    VirtualButton,
+    LayerShift,
+    Macro
+};
+
+enum class MouseButtonId : uint8_t {
+    Left = 0,
+    Right,
+    Middle,
+    X1,
+    X2
+};
+
+enum class LayerShiftMode : uint8_t {
+    Hold = 0,
+    Toggle
+};
+
+enum class MacroStepType : uint8_t {
+    KeyDown = 0,
+    KeyUp,
+    MouseDown,
+    MouseUp,
+    Delay
+};
+
+struct MacroStep {
+    MacroStepType type = MacroStepType::Delay;
+    std::string code; // Key name or mouse button name
+    uint32_t delay_ms = 0;
+};
+
+struct Action {
+    ActionType type = ActionType::None;
+    std::string key_code;                     // For Key
+    MouseButtonId mouse_button = MouseButtonId::Left; // For MouseButton
+    ButtonId virtual_button = ButtonId::None; // For VirtualButton
+    std::string target_layer_id;              // For LayerShift
+    LayerShiftMode layer_mode = LayerShiftMode::Hold;
+    std::vector<MacroStep> macro_steps;       // For Macro
+};
+
+struct ActivatorConfig {
+    ActivatorType trigger_type = ActivatorType::SinglePress;
+    uint32_t hold_time_ms = 300;
+    uint32_t double_press_window_ms = 300;
+    uint32_t turbo_interval_ms = 80;
+    Action action{};
+};
+
+struct ButtonMapping {
+    ButtonId input = ButtonId::None;
+    std::vector<ActivatorConfig> activators;
+};
+
+enum class StickOutputMode : uint8_t {
+    None = 0,
+    VirtualStick,
+    Mouse
+};
+
+struct StickMapping {
+    analog::StickConfig config{};
+    StickOutputMode output_mode = StickOutputMode::None;
+    float mouse_speed = 12.0f; // pixels per tick at full deflection
+};
+
+struct Layer {
+    std::string id;
+    std::string name;
+    std::vector<ButtonMapping> mappings;
+    StickMapping left_stick{};
+    StickMapping right_stick{};
+    analog::TriggerConfig left_trigger{};
+    analog::TriggerConfig right_trigger{};
+};
+
+struct Profile {
+    int schema_version = kCurrentSchemaVersion;
+    std::string id;
+    std::string name;
+    std::vector<std::string> game_executables;
+    ControllerFamily controller_family = ControllerFamily::Xbox;
+    OutputMode output_mode = OutputMode::KeyboardMouse;
+    VirtualControllerType virtual_type = VirtualControllerType::None;
+    std::string default_layer_id = "main";
+    std::vector<Layer> layers;
+};
+
+struct ProfileSummary {
+    std::string id;
+    std::string name;
+    ControllerFamily controller_family = ControllerFamily::Xbox;
+    OutputMode output_mode = OutputMode::KeyboardMouse;
+    size_t layer_count = 0;
+    size_t mapping_count = 0;
+};
+
+struct ValidationReport {
+    bool valid = true;
+    std::vector<std::string> errors;
+    std::vector<std::string> warnings;
+};
+
+nlohmann::json toJson(const Profile& profile);
+Result<Profile> fromJson(const nlohmann::json& j);
+ValidationReport validateProfile(const Profile& profile);
+Profile createDefaultDesktopProfile();
+
+class ProfileStore {
+public:
+    explicit ProfileStore(std::filesystem::path directory);
+
+    std::vector<ProfileSummary> listProfiles() const;
+    Result<Profile> loadProfile(const std::string& id) const;
+    Result<ValidationReport> saveProfile(const Profile& profile);
+    Result<void> deleteProfile(const std::string& id);
+
+    const std::filesystem::path& directory() const noexcept { return dir_; }
+
+private:
+    std::filesystem::path dir_;
+};
+
+} // namespace openmapper::profile
