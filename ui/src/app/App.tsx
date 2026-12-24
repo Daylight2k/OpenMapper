@@ -24,6 +24,7 @@ import { SettingsPage } from '../pages/Settings/SettingsPage';
 import { loadCloseBehavior, saveCloseBehavior } from '../services/closeBehavior';
 import { useI18n } from '../services/i18n';
 import { hideToTray, quitApp, subscribeCoreEvents } from '../services/ipcClient';
+import { checkGitHubUpdate, getCurrentAppVersion, type UpdateInfo } from '../services/updater';
 import { type NavPage, useAppStore } from '../store/useAppStore';
 
 const NAV_ITEMS: { id: NavPage; labelKey: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -57,6 +58,19 @@ export const App: React.FC = () => {
 
   const [closePromptOpen, setClosePromptOpen] = useState(false);
   const [rememberCloseChoice, setRememberCloseChoice] = useState(true);
+  const [appVersion, setAppVersion] = useState('1.0.5');
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
+
+  useEffect(() => {
+    getCurrentAppVersion().then(setAppVersion);
+    checkGitHubUpdate()
+      .then((info) => {
+        if (info.hasUpdate) setAvailableUpdate(info);
+      })
+      .catch(() => {
+        // Offline or rate-limited; ignore silently on startup
+      });
+  }, []);
 
   useEffect(() => {
     refreshAll();
@@ -265,9 +279,17 @@ export const App: React.FC = () => {
           <span>• {t('status.profile')}: {engineStatus?.active_profile_name || 'Desktop Default'}</span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
+          {availableUpdate && (
+            <button
+              onClick={() => setPage('settings')}
+              className="rounded-full border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/25"
+            >
+              {t('update.badge')}: v{availableUpdate.latestVersion}
+            </button>
+          )}
           <span className={`h-1.5 w-1.5 rounded-full ${engineConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
           <span>{engineConnected ? t('status.coreOnline') : t('status.coreOffline')}</span>
-          <span>• v1.0</span>
+          <span>• v{appVersion}</span>
         </div>
       </footer>
     </div>

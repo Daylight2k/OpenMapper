@@ -175,6 +175,77 @@ fn quit_app(app: AppHandle) {
     stop_core_and_exit(&app);
 }
 
+#[tauri::command]
+fn get_app_version(app: AppHandle) -> String {
+    app.package_info().version.to_string()
+}
+
+#[tauri::command]
+async fn download_and_install_update(
+    app: AppHandle,
+    url: String,
+    filename: String,
+) -> Result<(), String> {
+    if !url.starts_with("https://github.com/Daylight2k/OpenMapper/releases/download/") {
+        return Err("Update URL must originate from Daylight2k/OpenMapper GitHub Releases.".to_string());
+    }
+    let safe_name: String = filename
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
+        .collect();
+    if !safe_name.ends_with(".exe") {
+        return Err("Invalid update installer filename.".to_string());
+    }
+
+    let temp_dir = std::env::temp_dir().join("OpenMapper-Update");
+    let installer_path = temp_dir.join(&safe_name);
+    let installer_str = installer_path.to_string_lossy().to_string();
+    let temp_dir_str = temp_dir.to_string_lossy().to_string();
+    let url_clone = url.clone();
+
+    // Download the installer silently in a background blocking thread
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        std::fs::create_dir_all(&temp_dir_str).map_err(|e| e.to_string())?;
+        let dl_script = format!(
+            "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
+            url_clone.replace('\'', "''"),
+            installer_str.replace('\'', "''")
+        );
+        let status = Command::new("powershell")
+            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &dl_script])
+            .creation_flags(CREATE_NO_WINDOW)
+            .status()
+            .map_err(|e| format!("Failed to start downloader: {e}"))?;
+        if !status.success() {
+            return Err("Failed to download update installer from GitHub.".to_string());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+
+    // Spawn detached helper: wait for app exit -> run installer -> wait for install -> delete downloaded .exe
+    let escaped_path = installer_path.to_string_lossy().replace('\'', "''");
+    let helper_script = format!(
+        "Start-Sleep -Milliseconds 900; \
+         $p = Start-Process -FilePath '{}' -PassThru; \
+         if ($p) {{ $p.WaitForExit() }}; \
+         Start-Sleep -Milliseconds 500; \
+         Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue",
+        escaped_path, escaped_path
+    );
+
+    Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &helper_script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Failed to launch update installer: {e}"))?;
+
+    // Cleanly stop Core Engine and exit so the installer can replace files safely
+    stop_core_and_exit(&app);
+    Ok(())
+}
+
 fn main() {
     let ipc = NamedPipeClient::new();
 
@@ -250,7 +321,9 @@ fn main() {
             pick_game_executable,
             open_external_url,
             hide_to_tray,
-            quit_app
+            quit_app,
+            get_app_version,
+            download_and_install_update
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

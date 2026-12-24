@@ -67,7 +67,12 @@ jobs:
 
       - name: Build Windows Installer (.exe via Tauri NSIS)
         working-directory: apps/tauri-shell
-        run: npx --yes @tauri-apps/cli@2 build --bundles nsis
+        run: |
+          $ver = "${{ steps.meta.outputs.tag }}".TrimStart('v')
+          $conf = Get-Content "tauri.conf.json" -Raw | ConvertFrom-Json
+          $conf.version = $ver
+          $conf | ConvertTo-Json -Depth 10 | Set-Content "tauri.conf.json" -Encoding utf8
+          npx --yes @tauri-apps/cli@2 build --bundles nsis
 
       - name: Stage Installer EXE & SHA256
         run: |
