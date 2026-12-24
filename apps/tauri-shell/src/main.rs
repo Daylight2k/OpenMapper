@@ -236,6 +236,9 @@ fn main() {
                 });
 
             if let Some(icon) = app.default_window_icon() {
+                if let Some(win) = app.get_webview_window("main") {
+                    let _ = win.set_icon(icon.clone());
+                }
                 tray_builder = tray_builder.icon(icon.clone());
             }
             let _ = tray_builder.build(app)?;

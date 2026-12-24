@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { Check, Sparkles } from 'lucide-react';
+import { Check, Globe, Sparkles } from 'lucide-react';
 import {
   type AiAdvisorConfig,
   type AiProvider,
@@ -11,10 +11,12 @@ import {
   loadCloseBehavior,
   saveCloseBehavior,
 } from '../../services/closeBehavior';
+import { LANGUAGE_OPTIONS, type LanguageCode, useI18n } from '../../services/i18n';
 import { useAppStore } from '../../store/useAppStore';
 
 export const SettingsPage: React.FC = () => {
   const { engineStatus, toggleRemapping } = useAppStore();
+  const { lang, setLang, t } = useI18n();
   const [aiCfg, setAiCfg] = useState<AiAdvisorConfig>(() => loadAiConfig());
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(() => loadCloseBehavior());
   const [savedNotice, setSavedNotice] = useState(false);
@@ -28,22 +30,82 @@ export const SettingsPage: React.FC = () => {
   return (
     <div className="space-y-6">
       <div>
-        <h1 className="text-2xl font-bold tracking-tight text-white">Settings</h1>
-        <p className="text-sm text-slate-400">
-          Core Engine runtime, IPC, AI Mapping Advisor, and driver status.
-        </p>
+        <h1 className="text-2xl font-bold tracking-tight text-white">{t('settings.title')}</h1>
+        <p className="text-sm text-slate-400">{t('settings.subtitle')}</p>
+      </div>
+
+      {/* General & Language Settings */}
+      <div className="space-y-4 rounded-xl border border-slate-800 bg-obsidian-900 p-5">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2.5">
+            <Globe className="h-4 w-4 text-cyan-400" />
+            <div>
+              <div className="text-sm font-semibold text-white">{t('settings.languageTitle')}</div>
+              <div className="text-xs text-slate-400">{t('settings.languageDesc')}</div>
+            </div>
+          </div>
+          <select
+            value={lang}
+            onChange={(e) => setLang(e.target.value as LanguageCode)}
+            className="rounded-lg border border-slate-700 bg-obsidian-950 px-3 py-2 text-xs text-slate-100"
+          >
+            {LANGUAGE_OPTIONS.map((opt) => (
+              <option key={opt.code} value={opt.code}>
+                {opt.label}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex flex-wrap items-center justify-between gap-3 border-t border-slate-800 pt-4">
+          <div>
+            <div className="text-sm font-semibold text-white">{t('settings.closeTitle')}</div>
+            <div className="text-xs text-slate-400">{t('settings.closeDesc')}</div>
+          </div>
+          <select
+            value={closeBehavior}
+            onChange={(e) => {
+              const v = e.target.value as CloseBehavior;
+              setCloseBehavior(v);
+              saveCloseBehavior(v);
+            }}
+            className="rounded-lg border border-slate-700 bg-obsidian-950 px-3 py-2 text-xs text-slate-100"
+          >
+            <option value="ask">{t('settings.closeAsk')}</option>
+            <option value="tray">{t('settings.closeTray')}</option>
+            <option value="quit">{t('settings.closeQuit')}</option>
+          </select>
+        </div>
+
+        <div className="flex items-center justify-between border-t border-slate-800 pt-4">
+          <div>
+            <div className="text-sm font-semibold text-white">{t('settings.remappingTitle')}</div>
+            <div className="text-xs text-slate-400">{t('settings.remappingDesc')}</div>
+          </div>
+          <input
+            type="checkbox"
+            checked={engineStatus?.remapping_enabled ?? true}
+            onChange={(e) => toggleRemapping(e.target.checked)}
+            className="h-4 w-4 accent-cyan-400"
+          />
+        </div>
+
+        <div className="border-t border-slate-800 pt-4">
+          <div className="text-sm font-semibold text-white">{t('settings.dataDirTitle')}</div>
+          <div className="mt-1 font-mono text-xs text-emerald-300">
+            {engineStatus?.data_dir || '%APPDATA%\\OpenMapper (C:\\Users\\<User>\\AppData\\Roaming\\OpenMapper)'}
+          </div>
+          <div className="mt-1 text-xs text-slate-500">{t('settings.dataDirDesc')}</div>
+        </div>
       </div>
 
       {/* AI Mapping Advisor Config */}
       <div className="space-y-4 rounded-xl border border-slate-800 bg-obsidian-900 p-5">
         <div className="flex items-center gap-2 text-sm font-semibold text-white">
           <Sparkles className="h-4 w-4 text-cyan-400" />
-          AI Mapping Advisor (Per-Game Search & Setup)
+          {t('settings.aiTitle')}
         </div>
-        <p className="text-xs text-slate-400">
-          Configure an AI provider to search real PC controls for any game and generate validated OpenMapper v1 profiles.
-          API keys are stored locally on your machine only.
-        </p>
+        <p className="text-xs text-slate-400">{t('settings.aiDesc')}</p>
 
         <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
           <div>
@@ -65,7 +127,7 @@ export const SettingsPage: React.FC = () => {
               }}
               className="mt-1 w-full rounded-lg border border-slate-700 bg-obsidian-950 px-3 py-2 text-xs text-slate-100"
             >
-              <option value="offline">Offline Smart Presets (No API Key)</option>
+              <option value="offline">Offline Smart Presets / Gemini Web</option>
               <option value="gemini">Google Gemini API (Supports Web Search)</option>
               <option value="openai_compatible">OpenAI-Compatible / Local Ollama</option>
             </select>
@@ -117,7 +179,7 @@ export const SettingsPage: React.FC = () => {
               onChange={(e) => setAiCfg({ ...aiCfg, enableWebSearch: e.target.checked })}
               className="h-4 w-4 accent-cyan-400"
             />
-            Enable Google Search Grounding (let Gemini search the web for the game&apos;s exact PC keybinds)
+            Enable Google Search Grounding
           </label>
         )}
 
@@ -127,62 +189,15 @@ export const SettingsPage: React.FC = () => {
             className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-semibold text-slate-950 hover:bg-cyan-400"
           >
             <Check className="h-4 w-4" />
-            Save AI Settings
+            {t('settings.saveAi')}
           </button>
-          {savedNotice && <span className="text-xs text-emerald-400">Saved locally!</span>}
+          {savedNotice && <span className="text-xs text-emerald-400">{t('settings.saved')}</span>}
         </div>
       </div>
 
-      {/* Engine Settings */}
+      {/* Engine Diagnostics Info */}
       <div className="space-y-4 rounded-xl border border-slate-800 bg-obsidian-900 p-5">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div>
-            <div className="text-sm font-semibold text-white">Hành vi khi bấm nút Đóng (X)</div>
-            <div className="text-xs text-slate-400">
-              Chọn chạy ngầm dưới khay hệ thống (như Unikey) hoặc thoát hẳn ứng dụng khi bấm X.
-            </div>
-          </div>
-          <select
-            value={closeBehavior}
-            onChange={(e) => {
-              const v = e.target.value as CloseBehavior;
-              setCloseBehavior(v);
-              saveCloseBehavior(v);
-            }}
-            className="rounded-lg border border-slate-700 bg-obsidian-950 px-3 py-2 text-xs text-slate-100"
-          >
-            <option value="ask">Hỏi mỗi lần đóng</option>
-            <option value="tray">Thu nhỏ xuống khay hệ thống (như Unikey)</option>
-            <option value="quit">Thoát hoàn toàn ứng dụng</option>
-          </select>
-        </div>
-
-        <div className="flex items-center justify-between border-t border-slate-800 pt-4">
-          <div>
-            <div className="text-sm font-semibold text-white">Enable Input Remapping</div>
-            <div className="text-xs text-slate-400">
-              Pausing remapping immediately releases all OpenMapper-owned keyboard and mouse outputs.
-            </div>
-          </div>
-          <input
-            type="checkbox"
-            checked={engineStatus?.remapping_enabled ?? true}
-            onChange={(e) => toggleRemapping(e.target.checked)}
-            className="h-4 w-4 accent-cyan-400"
-          />
-        </div>
-
-        <div className="border-t border-slate-800 pt-4">
-          <div className="text-sm font-semibold text-white">User Data Folder (Preserved Across Updates)</div>
-          <div className="mt-1 font-mono text-xs text-emerald-300">
-            {engineStatus?.data_dir || '%APPDATA%\\OpenMapper (C:\\Users\\<User>\\AppData\\Roaming\\OpenMapper)'}
-          </div>
-          <div className="mt-1 text-xs text-slate-500">
-            Profiles and Game Library data are stored in your Windows User profile folder so upgrading or reinstalling OpenMapper never deletes your mappings.
-          </div>
-        </div>
-
-        <div className="border-t border-slate-800 pt-4">
+        <div>
           <div className="text-sm font-semibold text-white">IPC Endpoint</div>
           <div className="mt-1 font-mono text-xs text-cyan-300">
             \\.\pipe\openmapper_ipc_v1 &amp; \\.\pipe\openmapper_events_v1 (Protocol v1)

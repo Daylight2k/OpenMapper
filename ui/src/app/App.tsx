@@ -8,6 +8,7 @@ import {
   Library,
   Minimize2,
   OctagonAlert,
+  Play,
   Power,
   Settings,
   Sliders,
@@ -21,21 +22,23 @@ import { MappingStudioPage } from '../pages/MappingStudio/MappingStudioPage';
 import { ProfilesPage } from '../pages/Profiles/ProfilesPage';
 import { SettingsPage } from '../pages/Settings/SettingsPage';
 import { loadCloseBehavior, saveCloseBehavior } from '../services/closeBehavior';
+import { useI18n } from '../services/i18n';
 import { hideToTray, quitApp, subscribeCoreEvents } from '../services/ipcClient';
 import { type NavPage, useAppStore } from '../store/useAppStore';
 
-const NAV_ITEMS: { id: NavPage; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
-  { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
-  { id: 'controllers', label: 'Controllers', icon: Gamepad2 },
-  { id: 'mapping', label: 'Mapping Studio', icon: Sliders },
-  { id: 'games', label: 'Game Library', icon: Library },
-  { id: 'tester', label: 'Input Tester', icon: Activity },
-  { id: 'calibration', label: 'Calibration', icon: Gauge },
-  { id: 'profiles', label: 'Profiles', icon: FolderKanban },
-  { id: 'settings', label: 'Settings', icon: Settings },
+const NAV_ITEMS: { id: NavPage; labelKey: string; icon: React.ComponentType<{ className?: string }> }[] = [
+  { id: 'dashboard', labelKey: 'nav.dashboard', icon: LayoutDashboard },
+  { id: 'controllers', labelKey: 'nav.controllers', icon: Gamepad2 },
+  { id: 'mapping', labelKey: 'nav.mapping', icon: Sliders },
+  { id: 'games', labelKey: 'nav.games', icon: Library },
+  { id: 'tester', labelKey: 'nav.tester', icon: Activity },
+  { id: 'calibration', labelKey: 'nav.calibration', icon: Gauge },
+  { id: 'profiles', labelKey: 'nav.profiles', icon: FolderKanban },
+  { id: 'settings', labelKey: 'nav.settings', icon: Settings },
 ];
 
 export const App: React.FC = () => {
+  const { t } = useI18n();
   const {
     page,
     setPage,
@@ -47,6 +50,7 @@ export const App: React.FC = () => {
     setDevices,
     setEngineStatus,
     triggerEmergencyStop,
+    toggleRemapping,
     toast,
     clearToast,
   } = useAppStore();
@@ -119,13 +123,13 @@ export const App: React.FC = () => {
                 }`}
               />
               <span className="truncate text-slate-300">
-                {primaryDevice ? `${primaryDevice.family} • Connected` : 'No Controller'}
+                {primaryDevice ? `${primaryDevice.family} • ${t('status.connected')}` : t('status.noController')}
               </span>
             </div>
           </div>
 
           <nav className="flex-1 space-y-0.5 py-3">
-            {NAV_ITEMS.map(({ id, label, icon: Icon }) => {
+            {NAV_ITEMS.map(({ id, labelKey, icon: Icon }) => {
               const active = page === id;
               return (
                 <button
@@ -138,20 +142,30 @@ export const App: React.FC = () => {
                   }`}
                 >
                   <Icon className={`h-4 w-4 ${active ? 'text-cyan-400' : 'text-slate-500'}`} />
-                  {label}
+                  {t(labelKey)}
                 </button>
               );
             })}
           </nav>
 
           <div className="border-t border-slate-800/80 p-3">
-            <button
-              onClick={() => triggerEmergencyStop()}
-              className="flex w-full items-center justify-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20"
-            >
-              <OctagonAlert className="h-4 w-4" />
-              Emergency Stop
-            </button>
+            {engineStatus?.remapping_enabled === false ? (
+              <button
+                onClick={() => toggleRemapping(true)}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-emerald-500/50 bg-emerald-500/15 px-3 py-2 text-xs font-semibold text-emerald-300 shadow-[0_0_12px_rgba(16,185,129,0.2)] hover:bg-emerald-500/25"
+              >
+                <Play className="h-4 w-4" />
+                {t('nav.startMapping')}
+              </button>
+            ) : (
+              <button
+                onClick={() => triggerEmergencyStop()}
+                className="flex w-full items-center justify-center gap-2 rounded-lg border border-rose-500/40 bg-rose-500/10 px-3 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/20"
+              >
+                <OctagonAlert className="h-4 w-4" />
+                {t('nav.emergencyStop')}
+              </button>
+            )}
           </div>
         </aside>
 
@@ -180,15 +194,13 @@ export const App: React.FC = () => {
         </main>
       </div>
 
-      {/* First-Time Close Behavior Dialog (Unikey-style System Tray) */}
+      {/* First-Time Close Behavior Dialog (System Tray) */}
       {closePromptOpen && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
           <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d121c] shadow-2xl">
             <div className="border-b border-slate-800 px-5 py-4">
-              <h2 className="text-sm font-bold text-white">Bạn muốn đóng OpenMapper thế nào?</h2>
-              <p className="mt-1 text-xs text-slate-400">
-                Thu nhỏ xuống khay hệ thống giúp giữ nguyên mapping tay cầm khi chơi game (tương tự Unikey).
-              </p>
+              <h2 className="text-sm font-bold text-white">{t('close.title')}</h2>
+              <p className="mt-1 text-xs text-slate-400">{t('close.subtitle')}</p>
             </div>
 
             <div className="space-y-3 p-5">
@@ -198,10 +210,8 @@ export const App: React.FC = () => {
               >
                 <Minimize2 className="h-5 w-5 shrink-0 text-cyan-300" />
                 <div>
-                  <div className="text-xs font-bold text-cyan-200">Thu nhỏ xuống khay hệ thống (Khuyên dùng)</div>
-                  <div className="text-[11px] text-slate-400">
-                    Chạy ngầm dưới Taskbar, bấm icon dưới khay để mở lại bất kỳ lúc nào.
-                  </div>
+                  <div className="text-xs font-bold text-cyan-200">{t('close.trayTitle')}</div>
+                  <div className="text-[11px] text-slate-400">{t('close.trayDesc')}</div>
                 </div>
               </button>
 
@@ -211,10 +221,8 @@ export const App: React.FC = () => {
               >
                 <Power className="h-5 w-5 shrink-0 text-rose-400" />
                 <div>
-                  <div className="text-xs font-bold text-slate-200">Thoát hoàn toàn ứng dụng</div>
-                  <div className="text-[11px] text-slate-400">
-                    Tắt cả Core Engine và nhả toàn bộ phím đang giữ.
-                  </div>
+                  <div className="text-xs font-bold text-slate-200">{t('close.quitTitle')}</div>
+                  <div className="text-[11px] text-slate-400">{t('close.quitDesc')}</div>
                 </div>
               </button>
 
@@ -225,7 +233,7 @@ export const App: React.FC = () => {
                   onChange={(e) => setRememberCloseChoice(e.target.checked)}
                   className="h-4 w-4 accent-cyan-400"
                 />
-                Nhớ lựa chọn này (không hỏi lại — có thể đổi trong Settings)
+                {t('close.remember')}
               </label>
             </div>
 
@@ -234,7 +242,7 @@ export const App: React.FC = () => {
                 onClick={() => setClosePromptOpen(false)}
                 className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
               >
-                Hủy
+                {t('close.cancel')}
               </button>
             </div>
           </div>
@@ -245,20 +253,20 @@ export const App: React.FC = () => {
       <footer className="flex h-7 items-center justify-between border-t border-slate-800/80 bg-[#090c12] px-4 text-[11px] text-slate-400">
         <div className="flex items-center gap-3 truncate">
           <span>
-            Connected:{' '}
+            {t('status.connected')}:{' '}
             <span className="text-slate-200">
-              {primaryDevice ? `${primaryDevice.name} (${primaryDevice.backend})` : 'None'}
+              {primaryDevice ? `${primaryDevice.name} (${primaryDevice.backend})` : t('status.none')}
             </span>
           </span>
           {primaryDevice?.battery_percent !== null && primaryDevice?.battery_percent !== undefined && (
             <span>• Battery: {primaryDevice.battery_percent}%</span>
           )}
-          <span>• Polling: {Math.round(engineStatus?.metrics.report_rate_hz ?? 0)}Hz</span>
-          <span>• Profile: {engineStatus?.active_profile_name || 'Desktop Default'}</span>
+          <span>• {t('status.polling')}: {Math.round(engineStatus?.metrics.report_rate_hz ?? 0)}Hz</span>
+          <span>• {t('status.profile')}: {engineStatus?.active_profile_name || 'Desktop Default'}</span>
         </div>
         <div className="flex items-center gap-2 shrink-0">
           <span className={`h-1.5 w-1.5 rounded-full ${engineConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />
-          <span>{engineConnected ? 'Core Online' : 'Core Offline'}</span>
+          <span>{engineConnected ? t('status.coreOnline') : t('status.coreOffline')}</span>
           <span>• v1.0</span>
         </div>
       </footer>
