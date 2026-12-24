@@ -6,11 +6,17 @@ import {
   loadAiConfig,
   saveAiConfig,
 } from '../../services/aiMappingAdvisor';
+import {
+  type CloseBehavior,
+  loadCloseBehavior,
+  saveCloseBehavior,
+} from '../../services/closeBehavior';
 import { useAppStore } from '../../store/useAppStore';
 
 export const SettingsPage: React.FC = () => {
   const { engineStatus, toggleRemapping } = useAppStore();
   const [aiCfg, setAiCfg] = useState<AiAdvisorConfig>(() => loadAiConfig());
+  const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(() => loadCloseBehavior());
   const [savedNotice, setSavedNotice] = useState(false);
 
   const handleSaveAi = () => {
@@ -129,7 +135,29 @@ export const SettingsPage: React.FC = () => {
 
       {/* Engine Settings */}
       <div className="space-y-4 rounded-xl border border-slate-800 bg-obsidian-900 p-5">
-        <div className="flex items-center justify-between">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div>
+            <div className="text-sm font-semibold text-white">Hành vi khi bấm nút Đóng (X)</div>
+            <div className="text-xs text-slate-400">
+              Chọn chạy ngầm dưới khay hệ thống (như Unikey) hoặc thoát hẳn ứng dụng khi bấm X.
+            </div>
+          </div>
+          <select
+            value={closeBehavior}
+            onChange={(e) => {
+              const v = e.target.value as CloseBehavior;
+              setCloseBehavior(v);
+              saveCloseBehavior(v);
+            }}
+            className="rounded-lg border border-slate-700 bg-obsidian-950 px-3 py-2 text-xs text-slate-100"
+          >
+            <option value="ask">Hỏi mỗi lần đóng</option>
+            <option value="tray">Thu nhỏ xuống khay hệ thống (như Unikey)</option>
+            <option value="quit">Thoát hoàn toàn ứng dụng</option>
+          </select>
+        </div>
+
+        <div className="flex items-center justify-between border-t border-slate-800 pt-4">
           <div>
             <div className="text-sm font-semibold text-white">Enable Input Remapping</div>
             <div className="text-xs text-slate-400">

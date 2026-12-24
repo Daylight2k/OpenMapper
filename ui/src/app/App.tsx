@@ -1,4 +1,4 @@
-import React, { useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Activity,
   FolderKanban,
@@ -6,7 +6,9 @@ import {
   Gauge,
   LayoutDashboard,
   Library,
+  Minimize2,
   OctagonAlert,
+  Power,
   Settings,
   Sliders,
 } from 'lucide-react';
@@ -18,7 +20,8 @@ import { GameLibraryPage } from '../pages/GameLibrary/GameLibraryPage';
 import { MappingStudioPage } from '../pages/MappingStudio/MappingStudioPage';
 import { ProfilesPage } from '../pages/Profiles/ProfilesPage';
 import { SettingsPage } from '../pages/Settings/SettingsPage';
-import { subscribeCoreEvents } from '../services/ipcClient';
+import { loadCloseBehavior, saveCloseBehavior } from '../services/closeBehavior';
+import { hideToTray, quitApp, subscribeCoreEvents } from '../services/ipcClient';
 import { type NavPage, useAppStore } from '../store/useAppStore';
 
 const NAV_ITEMS: { id: NavPage; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -48,6 +51,9 @@ export const App: React.FC = () => {
     clearToast,
   } = useAppStore();
 
+  const [closePromptOpen, setClosePromptOpen] = useState(false);
+  const [rememberCloseChoice, setRememberCloseChoice] = useState(true);
+
   useEffect(() => {
     refreshAll();
     let cleanup = () => {};
@@ -55,11 +61,34 @@ export const App: React.FC = () => {
       onLiveInput: setLiveInput,
       onDevicesChanged: setDevices,
       onEngineStatusChanged: setEngineStatus,
+      onCloseRequested: () => {
+        const pref = loadCloseBehavior();
+        if (pref === 'tray') {
+          hideToTray();
+        } else if (pref === 'quit') {
+          quitApp();
+        } else {
+          setRememberCloseChoice(true);
+          setClosePromptOpen(true);
+        }
+      },
     }).then((fn) => {
       cleanup = fn;
     });
     return () => cleanup();
   }, [refreshAll, setLiveInput, setDevices, setEngineStatus]);
+
+  const handleCloseDecision = (choice: 'tray' | 'quit') => {
+    if (rememberCloseChoice) {
+      saveCloseBehavior(choice);
+    }
+    setClosePromptOpen(false);
+    if (choice === 'tray') {
+      hideToTray();
+    } else {
+      quitApp();
+    }
+  };
 
   useEffect(() => {
     if (!toast) return;
@@ -150,6 +179,67 @@ export const App: React.FC = () => {
           )}
         </main>
       </div>
+
+      {/* First-Time Close Behavior Dialog (Unikey-style System Tray) */}
+      {closePromptOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm">
+          <div className="w-full max-w-md overflow-hidden rounded-2xl border border-slate-700/80 bg-[#0d121c] shadow-2xl">
+            <div className="border-b border-slate-800 px-5 py-4">
+              <h2 className="text-sm font-bold text-white">Bạn muốn đóng OpenMapper thế nào?</h2>
+              <p className="mt-1 text-xs text-slate-400">
+                Thu nhỏ xuống khay hệ thống giúp giữ nguyên mapping tay cầm khi chơi game (tương tự Unikey).
+              </p>
+            </div>
+
+            <div className="space-y-3 p-5">
+              <button
+                onClick={() => handleCloseDecision('tray')}
+                className="flex w-full items-center gap-3 rounded-xl border border-cyan-500/40 bg-cyan-500/15 px-4 py-3 text-left transition-colors hover:bg-cyan-500/25"
+              >
+                <Minimize2 className="h-5 w-5 shrink-0 text-cyan-300" />
+                <div>
+                  <div className="text-xs font-bold text-cyan-200">Thu nhỏ xuống khay hệ thống (Khuyên dùng)</div>
+                  <div className="text-[11px] text-slate-400">
+                    Chạy ngầm dưới Taskbar, bấm icon dưới khay để mở lại bất kỳ lúc nào.
+                  </div>
+                </div>
+              </button>
+
+              <button
+                onClick={() => handleCloseDecision('quit')}
+                className="flex w-full items-center gap-3 rounded-xl border border-slate-700/80 bg-[#121824] px-4 py-3 text-left transition-colors hover:border-rose-500/50 hover:bg-rose-500/10"
+              >
+                <Power className="h-5 w-5 shrink-0 text-rose-400" />
+                <div>
+                  <div className="text-xs font-bold text-slate-200">Thoát hoàn toàn ứng dụng</div>
+                  <div className="text-[11px] text-slate-400">
+                    Tắt cả Core Engine và nhả toàn bộ phím đang giữ.
+                  </div>
+                </div>
+              </button>
+
+              <label className="flex items-center gap-2 pt-1 text-xs text-slate-300">
+                <input
+                  type="checkbox"
+                  checked={rememberCloseChoice}
+                  onChange={(e) => setRememberCloseChoice(e.target.checked)}
+                  className="h-4 w-4 accent-cyan-400"
+                />
+                Nhớ lựa chọn này (không hỏi lại — có thể đổi trong Settings)
+              </label>
+            </div>
+
+            <div className="flex justify-end border-t border-slate-800 px-5 py-3">
+              <button
+                onClick={() => setClosePromptOpen(false)}
+                className="rounded-lg border border-slate-700 px-3.5 py-1.5 text-xs font-medium text-slate-300 hover:bg-slate-800"
+              >
+                Hủy
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {/* Bottom Native Status Bar */}
       <footer className="flex h-7 items-center justify-between border-t border-slate-800/80 bg-[#090c12] px-4 text-[11px] text-slate-400">

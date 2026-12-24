@@ -113,6 +113,18 @@ export async function openExternalUrl(url: string): Promise<void> {
   await invoke('open_external_url', { url });
 }
 
+export async function hideToTray(): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('hide_to_tray');
+}
+
+export async function quitApp(): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('quit_app');
+}
+
 export async function assignGameProfile(gameId: string, profileId: string): Promise<void> {
   await tauriInvoke('assign_game_profile', { game_id: gameId, profile_id: profileId });
 }
@@ -130,6 +142,7 @@ export async function subscribeCoreEvents(handlers: {
   onLiveInput?: (state: LiveInputState) => void;
   onDevicesChanged?: (devices: DeviceInfo[]) => void;
   onEngineStatusChanged?: (status: EngineStatus) => void;
+  onCloseRequested?: () => void;
 }): Promise<UnlistenFn> {
   if (!isTauri()) return () => {};
   const { listen } = await import('@tauri-apps/api/event');
@@ -152,6 +165,11 @@ export async function subscribeCoreEvents(handlers: {
       await listen<EngineStatus>('openmapper://engine_status_changed', (e) =>
         handlers.onEngineStatusChanged?.(e.payload)
       )
+    );
+  }
+  if (handlers.onCloseRequested) {
+    unlisteners.push(
+      await listen('openmapper://close_requested', () => handlers.onCloseRequested?.())
     );
   }
 

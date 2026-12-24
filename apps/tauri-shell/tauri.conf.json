@@ -28,6 +28,9 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
+    "publisher": "Daylight2k",
+    "shortDescription": "Windows controller remapping studio",
+    "copyright": "Copyright (c) 2026 Daylight2k",
     "icon": ["icons/icon.ico"],
     "resources": {
       "../../build/windows-x64-release/apps/engine-host/openmapper-core.exe": "openmapper-core.exe"

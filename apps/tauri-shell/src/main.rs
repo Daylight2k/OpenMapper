@@ -3,13 +3,15 @@
 mod ipc_client;
 
 use ipc_client::NamedPipeClient;
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
-use tauri::{Manager, State};
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
@@ -57,7 +59,6 @@ fn open_exe_file_dialog() -> Option<String> {
     let title: Vec<u16> = "Select Game Executable (.exe)\0".encode_utf16().collect();
     let mut file_buf = vec![0u16; 1024];
 
-    // OFN_PATHMUSTEXIST (0x800) | OFN_FILEMUSTEXIST (0x1000) | OFN_NOCHANGEDIR (0x8)
     let mut ofn = OpenFileNameW {
         l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
         hwnd_owner: 0,
@@ -113,6 +114,26 @@ fn locate_core_binary() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
+fn stop_core_and_exit(app: &AppHandle) {
+    if let Some(st) = app.try_state::<AppState>() {
+        let _ = st.ipc.send_command("emergency_stop", json!({}));
+        if let Ok(mut guard) = st.core_child.lock() {
+            if let Some(mut c) = guard.take() {
+                let _ = c.kill();
+            }
+        }
+    }
+    app.exit(0);
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.show();
+        let _ = win.unminimize();
+        let _ = win.set_focus();
+    }
+}
+
 #[tauri::command]
 fn core_ipc_command(
     state: State<'_, AppState>,
@@ -140,6 +161,18 @@ fn open_external_url(url: String) -> Result<(), String> {
         .spawn()
         .map_err(|e| format!("Failed to open browser: {e}"))?;
     Ok(())
+}
+
+#[tauri::command]
+fn hide_to_tray(app: AppHandle) {
+    if let Some(win) = app.get_webview_window("main") {
+        let _ = win.hide();
+    }
+}
+
+#[tauri::command]
+fn quit_app(app: AppHandle) {
+    stop_core_and_exit(&app);
 }
 
 fn main() {
@@ -170,22 +203,57 @@ fn main() {
         .manage(state)
         .setup(|app| {
             NamedPipeClient::spawn_event_listener(app.handle().clone());
+
+            // Build Windows System Tray icon & menu (Unikey-style background mode)
+            let open_item = MenuItem::with_id(app, "tray_open", "Mở OpenMapper", true, None::<&str>)?;
+            let stop_item = MenuItem::with_id(app, "tray_estop", "Emergency Stop (Nhả phím)", true, None::<&str>)?;
+            let quit_item = MenuItem::with_id(app, "tray_quit", "Thoát hoàn toàn", true, None::<&str>)?;
+            let menu = Menu::with_items(app, &[&open_item, &stop_item, &quit_item])?;
+
+            let mut tray_builder = TrayIconBuilder::with_id("openmapper-tray")
+                .tooltip("OpenMapper — Đang chạy nền")
+                .menu(&menu)
+                .show_menu_on_left_click(false)
+                .on_menu_event(|app, event| match event.id.as_ref() {
+                    "tray_open" => show_main_window(app),
+                    "tray_estop" => {
+                        if let Some(st) = app.try_state::<AppState>() {
+                            let _ = st.ipc.send_command("emergency_stop", json!({}));
+                        }
+                    }
+                    "tray_quit" => stop_core_and_exit(app),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click {
+                        button: MouseButton::Left,
+                        button_state: MouseButtonState::Up,
+                        ..
+                    } = event
+                    {
+                        show_main_window(tray.app_handle());
+                    }
+                });
+
+            if let Some(icon) = app.default_window_icon() {
+                tray_builder = tray_builder.icon(icon.clone());
+            }
+            let _ = tray_builder.build(app)?;
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
             core_ipc_command,
             pick_game_executable,
-            open_external_url
+            open_external_url,
+            hide_to_tray,
+            quit_app
         ])
         .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                if let Some(st) = window.try_state::<AppState>() {
-                    if let Ok(mut guard) = st.core_child.lock() {
-                        if let Some(mut c) = guard.take() {
-                            let _ = c.kill();
-                        }
-                    }
-                }
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                // Delegate close decision to UI (ask first time, or follow saved tray/quit setting)
+                api.prevent_close();
+                let _ = window.emit("openmapper://close_requested", json!({}));
             }
         })
         .run(tauri::generate_context!())

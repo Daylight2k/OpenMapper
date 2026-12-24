@@ -12,6 +12,8 @@
 2. Tải file bộ cài **`OpenMapper-...-windows-x64-setup.exe`**.
 3. Mở file `.exe` để cài đặt và sử dụng ngay — không hiện cửa sổ dòng lệnh đen, không cần cài thêm phần mềm hỗ trợ.
 
+> **Lưu ý khi Windows hiện cảnh báo SmartScreen (*"Windows protected your PC"*):** Vì OpenMapper là phần mềm mã nguồn mở miễn phí chưa mua chứng chỉ ký số thương mại (Code Signing Certificate), lần đầu mở bộ cài Windows sẽ hiện cảnh báo ứng dụng chưa nhận diện. Bạn chỉ cần bấm **More info (Thông tin thêm)** → **Run anyway (Vẫn chạy)** *(có thể đối chiếu mã băm trong file `SHA256SUMS.txt` đi kèm để yên tâm)*.
+
 > **An toàn dữ liệu khi cập nhật:** Mọi profile và danh sách game của bạn được lưu riêng tại `C:\Users\<TênUser>\AppData\Roaming\OpenMapper\`, nên khi tải bản mới cài đè sẽ **giữ nguyên toàn bộ thiết lập cũ**.
 
 ---
