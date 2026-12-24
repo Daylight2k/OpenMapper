@@ -53,5 +53,7 @@ jobs:
         with:
           workspaces: apps/tauri-shell
 
-      - name: Check Tauri v2 Desktop Shell
-        run: cargo check --manifest-path apps/tauri-shell/Cargo.toml
+      - name: Check & Test Tauri v2 Desktop Shell
+        run: |
+          cargo check --manifest-path apps/tauri-shell/Cargo.toml
+          cargo test --manifest-path apps/tauri-shell/Cargo.toml

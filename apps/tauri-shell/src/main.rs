@@ -1,8 +1,10 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod ipc_client;
+mod updater;
 
 use ipc_client::NamedPipeClient;
+use updater::{PostUpdateVerification, UpdateCheckResult, UpdaterManager, VerifiedUpdateSummary};
 use serde_json::{json, Value};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
@@ -17,6 +19,7 @@ const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
 struct AppState {
     ipc: Arc<NamedPipeClient>,
+    updater: Arc<UpdaterManager>,
     core_child: Mutex<Option<Child>>,
 }
 
@@ -114,15 +117,35 @@ fn locate_core_binary() -> Option<PathBuf> {
     candidates.into_iter().find(|p| p.exists())
 }
 
-fn stop_core_and_exit(app: &AppHandle) {
+fn stop_core_gracefully(app: &AppHandle) -> Result<(), String> {
     if let Some(st) = app.try_state::<AppState>() {
+        // 1. Tell Core Engine to release all owned keys/mouse outputs immediately
         let _ = st.ipc.send_command("emergency_stop", json!({}));
+
+        // 2. Terminate managed core child and wait up to 5 seconds for real process exit
         if let Ok(mut guard) = st.core_child.lock() {
             if let Some(mut c) = guard.take() {
                 let _ = c.kill();
+                let start = std::time::Instant::now();
+                loop {
+                    match c.try_wait() {
+                        Ok(Some(_)) => break,
+                        Ok(None) if start.elapsed() < Duration::from_secs(5) => {
+                            std::thread::sleep(Duration::from_millis(50));
+                        }
+                        _ => {
+                            return Err("Core Engine did not exit cleanly within shutdown timeout.".to_string());
+                        }
+                    }
+                }
             }
         }
     }
+    Ok(())
+}
+
+fn stop_core_and_exit(app: &AppHandle) {
+    let _ = stop_core_gracefully(app);
     app.exit(0);
 }
 
@@ -181,69 +204,65 @@ fn get_app_version(app: AppHandle) -> String {
 }
 
 #[tauri::command]
-async fn download_and_install_update(
+async fn check_for_updates(
     app: AppHandle,
-    url: String,
-    filename: String,
+    state: State<'_, AppState>,
+) -> Result<UpdateCheckResult, String> {
+    let current = app.package_info().version.to_string();
+    let updater = state.updater.clone();
+    tauri::async_runtime::spawn_blocking(move || updater.check_for_updates(&current))
+        .await
+        .map_err(|e| format!("Update check task failed: {e}"))?
+}
+
+#[tauri::command]
+async fn download_and_verify_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<VerifiedUpdateSummary, String> {
+    let updater = state.updater.clone();
+    let app_clone = app.clone();
+    tauri::async_runtime::spawn_blocking(move || updater.download_and_verify(&app_clone, &session_id))
+        .await
+        .map_err(|e| format!("Download task failed: {e}"))?
+}
+
+#[tauri::command]
+fn cancel_update(state: State<'_, AppState>) {
+    state.updater.cancel_active();
+}
+
+#[tauri::command]
+fn install_verified_update(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
 ) -> Result<(), String> {
-    if !url.starts_with("https://github.com/Daylight2k/OpenMapper/releases/download/") {
-        return Err("Update URL must originate from Daylight2k/OpenMapper GitHub Releases.".to_string());
-    }
-    let safe_name: String = filename
-        .chars()
-        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_'))
-        .collect();
-    if !safe_name.ends_with(".exe") {
-        return Err("Invalid update installer filename.".to_string());
-    }
+    // 1. Re-verify SHA-256 of the downloaded installer before touching app lifecycle
+    let (installer_path, session_dir, expected_version) =
+        state.updater.prepare_verified_install(&session_id)?;
 
-    let temp_dir = std::env::temp_dir().join("OpenMapper-Update");
-    let installer_path = temp_dir.join(&safe_name);
-    let installer_str = installer_path.to_string_lossy().to_string();
-    let temp_dir_str = temp_dir.to_string_lossy().to_string();
-    let url_clone = url.clone();
+    // 2. Gracefully stop Core Engine and wait for actual process termination (handshake)
+    stop_core_gracefully(&app)?;
 
-    // Download the installer silently in a background blocking thread
-    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
-        std::fs::create_dir_all(&temp_dir_str).map_err(|e| e.to_string())?;
-        let dl_script = format!(
-            "$ProgressPreference = 'SilentlyContinue'; Invoke-WebRequest -Uri '{}' -OutFile '{}' -UseBasicParsing",
-            url_clone.replace('\'', "''"),
-            installer_str.replace('\'', "''")
-        );
-        let status = Command::new("powershell")
-            .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &dl_script])
-            .creation_flags(CREATE_NO_WINDOW)
-            .status()
-            .map_err(|e| format!("Failed to start downloader: {e}"))?;
-        if !status.success() {
-            return Err("Failed to download update installer from GitHub.".to_string());
-        }
-        Ok(())
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    // 3. Launch detached helper waiting on our PID via Wait-Process (zero fixed-sleep race)
+    state
+        .updater
+        .launch_install_helper(&session_id, &installer_path, &session_dir, &expected_version)?;
 
-    // Spawn detached helper: wait for app exit -> run installer -> wait for install -> delete downloaded .exe
-    let escaped_path = installer_path.to_string_lossy().replace('\'', "''");
-    let helper_script = format!(
-        "Start-Sleep -Milliseconds 900; \
-         $p = Start-Process -FilePath '{}' -PassThru; \
-         if ($p) {{ $p.WaitForExit() }}; \
-         Start-Sleep -Milliseconds 500; \
-         Remove-Item -LiteralPath '{}' -Force -ErrorAction SilentlyContinue",
-        escaped_path, escaped_path
-    );
-
-    Command::new("powershell")
-        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &helper_script])
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-        .map_err(|e| format!("Failed to launch update installer: {e}"))?;
-
-    // Cleanly stop Core Engine and exit so the installer can replace files safely
-    stop_core_and_exit(&app);
+    // 4. Exit Tauri shell cleanly so helper's Wait-Process unblocks and starts NSIS
+    app.exit(0);
     Ok(())
+}
+
+#[tauri::command]
+fn get_post_update_verification(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> PostUpdateVerification {
+    let running = app.package_info().version.to_string();
+    state.updater.consume_post_update_verification(&running)
 }
 
 fn main() {
@@ -267,6 +286,7 @@ fn main() {
 
     let state = AppState {
         ipc,
+        updater: UpdaterManager::new(),
         core_child: Mutex::new(child),
     };
 
@@ -277,7 +297,7 @@ fn main() {
 
             // Build Windows System Tray icon & menu (Unikey-style background mode)
             let open_item = MenuItem::with_id(app, "tray_open", "Mở OpenMapper", true, None::<&str>)?;
-            let stop_item = MenuItem::with_id(app, "tray_estop", "Emergency Stop (Nhả phím)", true, None::<&str>)?;
+            let stop_item = MenuItem::with_id(app, "tray_estop", "Dừng (Nhả phím)", true, None::<&str>)?;
             let quit_item = MenuItem::with_id(app, "tray_quit", "Thoát hoàn toàn", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open_item, &stop_item, &quit_item])?;
 
@@ -323,7 +343,11 @@ fn main() {
             hide_to_tray,
             quit_app,
             get_app_version,
-            download_and_install_update
+            check_for_updates,
+            download_and_verify_update,
+            cancel_update,
+            install_verified_update,
+            get_post_update_verification
         ])
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {

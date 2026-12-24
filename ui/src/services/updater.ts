@@ -1,80 +1,93 @@
-export interface UpdateInfo {
-  currentVersion: string;
-  latestVersion: string;
-  hasUpdate: boolean;
-  releaseUrl: string;
-  releaseNotes: string;
-  installerUrl: string | null;
-  installerName: string | null;
-  installerSizeBytes: number;
+export interface UpdateCheckResult {
+  session_id: string;
+  current_version: string;
+  latest_version: string;
+  tag_name: string;
+  has_update: boolean;
+  release_url: string;
+  release_notes: string;
+  installer_name: string | null;
+  installer_size_bytes: number | null;
+  has_checksum_manifest: boolean;
 }
 
-const GITHUB_LATEST_RELEASE_API =
-  'https://api.github.com/repos/Daylight2k/OpenMapper/releases/latest';
+export interface UpdateProgressEvent {
+  session_id: string;
+  stage:
+    | 'checking'
+    | 'downloading'
+    | 'verifying'
+    | 'ready_to_install'
+    | 'waiting_shutdown'
+    | 'installing'
+    | 'completed'
+    | 'failed'
+    | 'cancelled';
+  downloaded_bytes: number;
+  total_bytes: number | null;
+  percent: number | null;
+  message: string;
+}
+
+export interface VerifiedUpdateSummary {
+  session_id: string;
+  tag_name: string;
+  latest_version: string;
+  installer_name: string;
+  sha256: string;
+  verified: boolean;
+}
+
+export interface PostUpdateVerification {
+  status: 'none' | 'verified' | 'mismatch' | 'cancelled' | 'failed';
+  expected_version: string;
+  running_version: string;
+  exit_code: number | null;
+  message: string;
+}
 
 const isTauri = () => typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 
 export async function getCurrentAppVersion(): Promise<string> {
-  if (!isTauri()) return '1.0.5';
-  try {
-    const { invoke } = await import('@tauri-apps/api/core');
-    return await invoke<string>('get_app_version');
-  } catch {
-    return '1.0.5';
-  }
+  if (!isTauri()) return 'dev';
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<string>('get_app_version');
 }
 
-function parseSemver(v: string): [number, number, number] {
-  const clean = v.trim().replace(/^v/i, '').split('-')[0];
-  const parts = clean.split('.').map((n) => parseInt(n, 10) || 0);
-  return [parts[0] ?? 0, parts[1] ?? 0, parts[2] ?? 0];
-}
-
-export function isNewerVersion(latest: string, current: string): boolean {
-  const [a0, a1, a2] = parseSemver(latest);
-  const [b0, b1, b2] = parseSemver(current);
-  if (a0 !== b0) return a0 > b0;
-  if (a1 !== b1) return a1 > b1;
-  return a2 > b2;
-}
-
-export async function checkGitHubUpdate(): Promise<UpdateInfo> {
-  const currentVersion = await getCurrentAppVersion();
-  const res = await fetch(GITHUB_LATEST_RELEASE_API, {
-    headers: { Accept: 'application/vnd.github+json' },
-  });
-  if (!res.ok) {
-    throw new Error(`GitHub API returned ${res.status}`);
-  }
-  const data = (await res.json()) as {
-    tag_name?: string;
-    html_url?: string;
-    body?: string;
-    assets?: { name: string; browser_download_url: string; size: number }[];
-  };
-
-  const latestVersion = (data.tag_name ?? currentVersion).replace(/^v/i, '');
-  const exeAsset = (data.assets ?? []).find((a) =>
-    a.name.toLowerCase().endsWith('-setup.exe') || a.name.toLowerCase().endsWith('.exe')
-  );
-
-  return {
-    currentVersion,
-    latestVersion,
-    hasUpdate: isNewerVersion(latestVersion, currentVersion),
-    releaseUrl: data.html_url ?? 'https://github.com/Daylight2k/OpenMapper/releases',
-    releaseNotes: data.body ?? '',
-    installerUrl: exeAsset?.browser_download_url ?? null,
-    installerName: exeAsset?.name ?? null,
-    installerSizeBytes: exeAsset?.size ?? 0,
-  };
-}
-
-export async function downloadAndInstallUpdate(url: string, filename: string): Promise<void> {
+export async function checkForUpdates(): Promise<UpdateCheckResult> {
   if (!isTauri()) {
-    window.open(url, '_blank', 'noopener,noreferrer');
-    return;
+    throw new Error('Native updater requires the desktop application.');
   }
   const { invoke } = await import('@tauri-apps/api/core');
-  await invoke('download_and_install_update', { url, filename });
+  return invoke<UpdateCheckResult>('check_for_updates');
+}
+
+export async function downloadAndVerifyUpdate(sessionId: string): Promise<VerifiedUpdateSummary> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<VerifiedUpdateSummary>('download_and_verify_update', { sessionId });
+}
+
+export async function cancelUpdate(): Promise<void> {
+  if (!isTauri()) return;
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('cancel_update');
+}
+
+export async function installVerifiedUpdate(sessionId: string): Promise<void> {
+  const { invoke } = await import('@tauri-apps/api/core');
+  await invoke('install_verified_update', { sessionId });
+}
+
+export async function getPostUpdateVerification(): Promise<PostUpdateVerification | null> {
+  if (!isTauri()) return null;
+  const { invoke } = await import('@tauri-apps/api/core');
+  return invoke<PostUpdateVerification>('get_post_update_verification');
+}
+
+export async function subscribeUpdateProgress(
+  onProgress: (ev: UpdateProgressEvent) => void
+): Promise<() => void> {
+  if (!isTauri()) return () => {};
+  const { listen } = await import('@tauri-apps/api/event');
+  return listen<UpdateProgressEvent>('openmapper://update_progress', (e) => onProgress(e.payload));
 }

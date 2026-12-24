@@ -24,7 +24,12 @@ import { SettingsPage } from '../pages/Settings/SettingsPage';
 import { loadCloseBehavior, saveCloseBehavior } from '../services/closeBehavior';
 import { useI18n } from '../services/i18n';
 import { hideToTray, quitApp, subscribeCoreEvents } from '../services/ipcClient';
-import { checkGitHubUpdate, getCurrentAppVersion, type UpdateInfo } from '../services/updater';
+import {
+  checkForUpdates,
+  getCurrentAppVersion,
+  getPostUpdateVerification,
+  type UpdateCheckResult,
+} from '../services/updater';
 import { type NavPage, useAppStore } from '../store/useAppStore';
 
 const NAV_ITEMS: { id: NavPage; labelKey: string; icon: React.ComponentType<{ className?: string }> }[] = [
@@ -58,14 +63,26 @@ export const App: React.FC = () => {
 
   const [closePromptOpen, setClosePromptOpen] = useState(false);
   const [rememberCloseChoice, setRememberCloseChoice] = useState(true);
-  const [appVersion, setAppVersion] = useState('1.0.5');
-  const [availableUpdate, setAvailableUpdate] = useState<UpdateInfo | null>(null);
+  const [appVersion, setAppVersion] = useState('...');
+  const [availableUpdate, setAvailableUpdate] = useState<UpdateCheckResult | null>(null);
+  const [postUpdateNotice, setPostUpdateNotice] = useState<{ type: 'ok' | 'err'; text: string } | null>(null);
 
   useEffect(() => {
     getCurrentAppVersion().then(setAppVersion);
-    checkGitHubUpdate()
+    getPostUpdateVerification()
+      .then((res) => {
+        if (res && res.status !== 'none') {
+          setPostUpdateNotice({
+            type: res.status === 'verified' ? 'ok' : 'err',
+            text: res.message,
+          });
+          setTimeout(() => setPostUpdateNotice(null), 6000);
+        }
+      })
+      .catch(() => {});
+    checkForUpdates()
       .then((info) => {
-        if (info.hasUpdate) setAvailableUpdate(info);
+        if (info.has_update) setAvailableUpdate(info);
       })
       .catch(() => {
         // Offline or rate-limited; ignore silently on startup
@@ -194,15 +211,15 @@ export const App: React.FC = () => {
           {page === 'profiles' && <ProfilesPage />}
           {page === 'settings' && <SettingsPage />}
 
-          {toast && (
+          {(toast || postUpdateNotice) && (
             <div
               className={`fixed bottom-10 right-5 z-50 rounded-lg border px-4 py-2.5 text-xs font-medium shadow-xl ${
-                toast.type === 'ok'
+                (toast ?? postUpdateNotice)?.type === 'ok'
                   ? 'border-emerald-500/40 bg-[#101622] text-emerald-300'
                   : 'border-rose-500/40 bg-[#101622] text-rose-300'
               }`}
             >
-              {toast.text}
+              {(toast ?? postUpdateNotice)?.text}
             </div>
           )}
         </main>
@@ -284,7 +301,7 @@ export const App: React.FC = () => {
               onClick={() => setPage('settings')}
               className="rounded-full border border-cyan-500/40 bg-cyan-500/15 px-2 py-0.5 text-[10px] font-semibold text-cyan-300 hover:bg-cyan-500/25"
             >
-              {t('update.badge')}: v{availableUpdate.latestVersion}
+              {t('update.badge')}: v{availableUpdate.latest_version}
             </button>
           )}
           <span className={`h-1.5 w-1.5 rounded-full ${engineConnected ? 'bg-emerald-400' : 'bg-amber-400'}`} />

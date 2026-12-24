@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { Check, Download, Globe, Loader2, RefreshCw, Sparkles } from 'lucide-react';
+import { Check, Download, Globe, Loader2, RefreshCw, ShieldCheck, Sparkles, X } from 'lucide-react';
 import {
   type AiAdvisorConfig,
   type AiProvider,
@@ -13,10 +13,15 @@ import {
 } from '../../services/closeBehavior';
 import { LANGUAGE_OPTIONS, type LanguageCode, useI18n } from '../../services/i18n';
 import {
-  checkGitHubUpdate,
-  downloadAndInstallUpdate,
+  cancelUpdate,
+  checkForUpdates,
+  downloadAndVerifyUpdate,
   getCurrentAppVersion,
-  type UpdateInfo,
+  installVerifiedUpdate,
+  subscribeUpdateProgress,
+  type UpdateCheckResult,
+  type UpdateProgressEvent,
+  type VerifiedUpdateSummary,
 } from '../../services/updater';
 import { useAppStore } from '../../store/useAppStore';
 
@@ -27,21 +32,32 @@ export const SettingsPage: React.FC = () => {
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(() => loadCloseBehavior());
   const [savedNotice, setSavedNotice] = useState(false);
 
-  const [currentVersion, setCurrentVersion] = useState('1.0.5');
+  const [currentVersion, setCurrentVersion] = useState('...');
   const [checkingUpdate, setCheckingUpdate] = useState(false);
+  const [downloadingUpdate, setDownloadingUpdate] = useState(false);
   const [installingUpdate, setInstallingUpdate] = useState(false);
-  const [updateInfo, setUpdateInfo] = useState<UpdateInfo | null>(null);
+  const [updateInfo, setUpdateInfo] = useState<UpdateCheckResult | null>(null);
+  const [verifiedUpdate, setVerifiedUpdate] = useState<VerifiedUpdateSummary | null>(null);
+  const [progress, setProgress] = useState<UpdateProgressEvent | null>(null);
   const [updateError, setUpdateError] = useState<string | null>(null);
 
   useEffect(() => {
     getCurrentAppVersion().then(setCurrentVersion);
+    let unlisten = () => {};
+    subscribeUpdateProgress((ev) => setProgress(ev)).then((fn) => {
+      unlisten = fn;
+    });
+    return () => unlisten();
   }, []);
 
   const handleCheckUpdate = async () => {
     setCheckingUpdate(true);
     setUpdateError(null);
+    setUpdateInfo(null);
+    setVerifiedUpdate(null);
+    setProgress(null);
     try {
-      const info = await checkGitHubUpdate();
+      const info = await checkForUpdates();
       setUpdateInfo(info);
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : String(err));
@@ -50,12 +66,27 @@ export const SettingsPage: React.FC = () => {
     }
   };
 
-  const handleInstallUpdate = async () => {
-    if (!updateInfo?.installerUrl || !updateInfo.installerName) return;
+  const handleDownloadAndVerify = async () => {
+    if (!updateInfo) return;
+    setDownloadingUpdate(true);
+    setUpdateError(null);
+    setVerifiedUpdate(null);
+    try {
+      const verified = await downloadAndVerifyUpdate(updateInfo.session_id);
+      setVerifiedUpdate(verified);
+    } catch (err) {
+      setUpdateError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setDownloadingUpdate(false);
+    }
+  };
+
+  const handleInstallVerified = async () => {
+    if (!verifiedUpdate?.verified) return;
     setInstallingUpdate(true);
     setUpdateError(null);
     try {
-      await downloadAndInstallUpdate(updateInfo.installerUrl, updateInfo.installerName);
+      await installVerifiedUpdate(verifiedUpdate.session_id);
     } catch (err) {
       setUpdateError(err instanceof Error ? err.message : String(err));
       setInstallingUpdate(false);
@@ -87,7 +118,7 @@ export const SettingsPage: React.FC = () => {
           </div>
           <button
             onClick={handleCheckUpdate}
-            disabled={checkingUpdate || installingUpdate}
+            disabled={checkingUpdate || downloadingUpdate || installingUpdate}
             className="inline-flex items-center gap-1.5 rounded-lg border border-slate-700 bg-obsidian-800 px-3.5 py-2 text-xs font-semibold text-slate-200 hover:border-cyan-500/50 hover:text-white disabled:opacity-50"
           >
             {checkingUpdate ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
@@ -96,41 +127,120 @@ export const SettingsPage: React.FC = () => {
         </div>
 
         {updateError && (
-          <div className="rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
-            {updateError}
+          <div className="flex items-center justify-between gap-3 rounded-lg border border-rose-500/40 bg-rose-500/10 p-3 text-xs text-rose-300">
+            <span>{updateError}</span>
+            <button
+              onClick={handleCheckUpdate}
+              className="shrink-0 rounded border border-rose-500/40 px-2.5 py-1 text-[11px] font-semibold hover:bg-rose-500/20"
+            >
+              {t('update.retryBtn')}
+            </button>
           </div>
         )}
 
-        {updateInfo && !updateInfo.hasUpdate && (
+        {updateInfo && !updateInfo.has_update && (
           <div className="rounded-lg border border-emerald-500/30 bg-emerald-500/10 px-3.5 py-2.5 text-xs text-emerald-300">
-            {t('update.upToDate')} (v{updateInfo.latestVersion})
+            {t('update.upToDate')} (v{updateInfo.latest_version})
           </div>
         )}
 
-        {updateInfo && updateInfo.hasUpdate && (
+        {updateInfo && updateInfo.has_update && (
           <div className="space-y-3 rounded-xl border border-cyan-500/40 bg-cyan-500/10 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div>
                 <div className="text-sm font-bold text-white">
-                  {t('update.available')}: <span className="text-cyan-300">v{updateInfo.latestVersion}</span>
+                  {t('update.available')}: <span className="text-cyan-300">v{updateInfo.latest_version}</span>
                 </div>
-                {updateInfo.installerName && (
+                {updateInfo.installer_name ? (
                   <div className="font-mono text-[11px] text-slate-300">
-                    {updateInfo.installerName} ({(updateInfo.installerSizeBytes / (1024 * 1024)).toFixed(1)} MB)
+                    {updateInfo.installer_name}
+                    {updateInfo.installer_size_bytes
+                      ? ` (${(updateInfo.installer_size_bytes / (1024 * 1024)).toFixed(1)} MB)`
+                      : ''}
                   </div>
+                ) : (
+                  <div className="text-xs text-amber-300">{t('update.noInstaller')}</div>
                 )}
               </div>
-              {updateInfo.installerUrl && (
-                <button
-                  onClick={handleInstallUpdate}
-                  disabled={installingUpdate}
-                  className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
-                >
-                  {installingUpdate ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
-                  {installingUpdate ? t('update.downloading') : t('update.installBtn')}
-                </button>
-              )}
+
+              <div className="flex items-center gap-2">
+                {downloadingUpdate && (
+                  <button
+                    onClick={() => cancelUpdate()}
+                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/40 bg-rose-500/15 px-3 py-2 text-xs font-semibold text-rose-300 hover:bg-rose-500/25"
+                  >
+                    <X className="h-3.5 w-3.5" />
+                    {t('update.cancelBtn')}
+                  </button>
+                )}
+
+                {updateInfo.installer_name && updateInfo.has_checksum_manifest && !verifiedUpdate && (
+                  <button
+                    onClick={handleDownloadAndVerify}
+                    disabled={downloadingUpdate}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-cyan-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-cyan-400 disabled:opacity-50"
+                  >
+                    {downloadingUpdate ? <Loader2 className="h-4 w-4 animate-spin" /> : <Download className="h-4 w-4" />}
+                    {downloadingUpdate ? t('update.downloading') : t('update.downloadBtn')}
+                  </button>
+                )}
+
+                {verifiedUpdate?.verified && (
+                  <button
+                    onClick={handleInstallVerified}
+                    disabled={installingUpdate}
+                    className="inline-flex items-center gap-1.5 rounded-lg bg-emerald-500 px-4 py-2 text-xs font-bold text-slate-950 hover:bg-emerald-400 disabled:opacity-50"
+                  >
+                    {installingUpdate ? <Loader2 className="h-4 w-4 animate-spin" /> : <ShieldCheck className="h-4 w-4" />}
+                    {t('update.installBtn')}
+                  </button>
+                )}
+              </div>
             </div>
+
+            {/* Real-time download & verification progress */}
+            {progress && (downloadingUpdate || progress.stage === 'verifying') && (
+              <div className="space-y-1.5">
+                <div className="flex justify-between text-[11px] text-slate-300">
+                  <span>{progress.message}</span>
+                  <span className="font-mono">
+                    {(progress.downloaded_bytes / (1024 * 1024)).toFixed(2)} MB
+                    {progress.total_bytes
+                      ? ` / ${(progress.total_bytes / (1024 * 1024)).toFixed(2)} MB (${Math.round(progress.percent ?? 0)}%)`
+                      : ''}
+                  </span>
+                </div>
+                <div className="h-2 overflow-hidden rounded-full bg-obsidian-950">
+                  <div
+                    className={`h-full bg-cyan-400 transition-all duration-150 ${
+                      progress.percent === null ? 'w-1/2 animate-pulse' : ''
+                    }`}
+                    style={progress.percent !== null ? { width: `${Math.min(100, progress.percent)}%` } : undefined}
+                  />
+                </div>
+              </div>
+            )}
+
+            {verifiedUpdate?.verified && (
+              <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/15 px-3 py-2 text-xs text-emerald-200">
+                <div className="font-semibold">{t('update.verified')}</div>
+                <div className="mt-0.5 truncate font-mono text-[10px] text-emerald-300/80">
+                  SHA-256: {verifiedUpdate.sha256}
+                </div>
+              </div>
+            )}
+
+            {/* Safe plain-text Release Notes rendering (zero XSS risk) */}
+            {updateInfo.release_notes && (
+              <div className="rounded-lg border border-slate-800 bg-obsidian-950/80 p-3">
+                <div className="text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                  {t('update.releaseNotes')}
+                </div>
+                <pre className="mt-1.5 max-h-40 overflow-y-auto whitespace-pre-wrap font-sans text-xs leading-relaxed text-slate-300">
+                  {updateInfo.release_notes}
+                </pre>
+              </div>
+            )}
           </div>
         )}
       </div>
