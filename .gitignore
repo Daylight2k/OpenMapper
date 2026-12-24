@@ -28,6 +28,9 @@ pnpm-debug.log*
 apps/tauri-shell/target/
 apps/tauri-shell/gen/
 
+# Local spec / notes
+OPENMAPPER_2.0_MASTER_SPEC.md
+
 # OS / Editor / Runtime logs
 *.log
 *.tmp

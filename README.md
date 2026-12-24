@@ -15,7 +15,6 @@ Windows 10/11 (x64) controller remapping desktop application inspired by reWASD.
 - **Safety First:** Strict key/mouse ownership tracking with automatic output release on profile switch, disconnect, shutdown, or Emergency Stop.
 
 ## Documentation
-- [Master Specification](OPENMAPPER_2.0_MASTER_SPEC.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [IPC Protocol v1](docs/IPC_PROTOCOL.md)
 - [Profile Format v1](docs/PROFILE_FORMAT.md)
