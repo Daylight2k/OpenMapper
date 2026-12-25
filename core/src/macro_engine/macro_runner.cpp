@@ -1,4 +1,5 @@
 #include "openmapper/macro_engine/macro_runner.hpp"
+#include "openmapper/output/keyboard_mouse_output.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -54,7 +55,19 @@ void MacroRunner::cancelAll() {
         std::scoped_lock lock(mutex_);
         queue_.clear();
     }
+    clearHeldKeys();
     cv_.notify_all();
+}
+
+bool MacroRunner::isKeyHeld(uint16_t vk) const noexcept {
+    if (vk == 0 || vk >= held_vks_.size()) return false;
+    return held_vks_[vk].load(std::memory_order_acquire) > 0;
+}
+
+void MacroRunner::clearHeldKeys() noexcept {
+    for (auto& slot : held_vks_) {
+        slot.store(0, std::memory_order_release);
+    }
 }
 
 void MacroRunner::workerLoop(std::stop_token st) {
@@ -91,9 +104,17 @@ void MacroRunner::executeSequence(const std::vector<profile::MacroStep>& steps, 
 
         switch (step.type) {
             case profile::MacroStepType::KeyDown:
+                if (auto vk = output::keyNameToVirtualKey(step.code); vk && *vk < held_vks_.size()) {
+                    held_vks_[*vk].fetch_add(1, std::memory_order_acq_rel);
+                }
                 output_.setKeyState(step.code, true);
                 break;
             case profile::MacroStepType::KeyUp:
+                if (auto vk = output::keyNameToVirtualKey(step.code); vk && *vk < held_vks_.size()) {
+                    uint8_t cur = held_vks_[*vk].load(std::memory_order_acquire);
+                    while (cur > 0 && !held_vks_[*vk].compare_exchange_weak(cur, static_cast<uint8_t>(cur - 1), std::memory_order_acq_rel)) {
+                    }
+                }
                 output_.setKeyState(step.code, false);
                 break;
             case profile::MacroStepType::MouseDown:

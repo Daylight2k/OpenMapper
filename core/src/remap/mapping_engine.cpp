@@ -584,6 +584,9 @@ void MappingEngine::processFrame(const ControllerState& state) {
 
     for (size_t i = 0; i < bound_vk_count; ++i) {
         const uint16_t vk = bound_vk_list[i];
+        if (!desired_keys[vk] && macro_runner_.isKeyHeld(vk)) {
+            continue;
+        }
         output_.setKeyState(*bound_key_names[vk], desired_keys[vk]);
     }
 

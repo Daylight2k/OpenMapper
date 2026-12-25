@@ -4,8 +4,12 @@
 #include "openmapper/remap/mapping_engine.hpp"
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
+#include <mutex>
+#include <thread>
 #include <unordered_set>
+#include <vector>
 
 using namespace openmapper;
 using namespace openmapper::profile;
@@ -16,8 +20,14 @@ namespace {
 class MockOutputSink final : public output::IOutputSink {
 public:
     void setKeyState(const std::string& key_code, bool pressed) override {
-        if (pressed) held_keys.insert(key_code);
-        else held_keys.erase(key_code);
+        std::scoped_lock lock(mtx);
+        if (pressed) {
+            if (held_keys.insert(key_code).second) {
+                key_press_order.push_back(key_code);
+            }
+        } else {
+            held_keys.erase(key_code);
+        }
     }
 
     void setMouseButtonState(MouseButtonId button, bool pressed) override {
@@ -41,7 +51,9 @@ public:
         return held_keys.size() + held_mouse.size();
     }
 
+    mutable std::mutex mtx;
     std::unordered_set<std::string> held_keys;
+    std::vector<std::string> key_press_order;
     std::unordered_set<uint8_t> held_mouse;
     int32_t total_dx = 0;
     int32_t total_dy = 0;
@@ -190,4 +202,66 @@ TEST(MappingEngineTest, StickMouseOrganicXYJitterDeviatesWithoutRumble) {
     }
     EXPECT_EQ(sink.total_dx, 0);
     EXPECT_EQ(sink.abs_dy_sum, 0);
+}
+
+TEST(MappingEngineTest, KeyComboMacroSequenceExecutesInOrderWithDelaysAndNoInterference) {
+    MockOutputSink sink;
+    MappingEngine engine(sink);
+
+    Profile prof = createDefaultDesktopProfile();
+    prof.layers[0].mappings.clear();
+
+    // Button Y is also bound to Key "R" (released) to prove MappingEngine doesn't cut off Macro's "R"
+    ButtonMapping bm_y{};
+    bm_y.input = ButtonId::BtnNorth;
+    ActivatorConfig act_y{};
+    act_y.trigger_type = ActivatorType::SinglePress;
+    act_y.action.type = ActionType::Key;
+    act_y.action.key_code = "R";
+    bm_y.activators.push_back(act_y);
+    prof.layers[0].mappings.push_back(bm_y);
+
+    // Button X triggers sequential combo: 3 -> (25ms) -> R -> (25ms) -> 1
+    ButtonMapping bm_x{};
+    bm_x.input = ButtonId::BtnWest;
+    ActivatorConfig act_x{};
+    act_x.trigger_type = ActivatorType::SinglePress;
+    act_x.action.type = ActionType::Macro;
+    act_x.action.macro_steps = {
+        {MacroStepType::KeyDown, "3", 0},
+        {MacroStepType::KeyUp,   "3", 20},
+        {MacroStepType::KeyDown, "R", 25},
+        {MacroStepType::KeyUp,   "R", 20},
+        {MacroStepType::KeyDown, "1", 25},
+        {MacroStepType::KeyUp,   "1", 20},
+    };
+    bm_x.activators.push_back(act_x);
+    prof.layers[0].mappings.push_back(bm_x);
+
+    ASSERT_TRUE(engine.applyProfile(prof).hasValue());
+
+    // Press X and keep polling frames while macro runs (simulating real 4ms loop)
+    ControllerState frame{};
+    frame.buttons = toMask(ButtonId::BtnWest);
+    frame.timestamp_ns = 1'000'000ULL;
+    engine.processFrame(frame);
+
+    const auto start = std::chrono::steady_clock::now();
+    while (std::chrono::steady_clock::now() - start < std::chrono::milliseconds(260)) {
+        frame.timestamp_ns += 5'000'000ULL;
+        engine.processFrame(frame);
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+
+    // Release X
+    frame.buttons = 0;
+    frame.timestamp_ns += 5'000'000ULL;
+    engine.processFrame(frame);
+
+    std::scoped_lock lock(sink.mtx);
+    ASSERT_EQ(sink.key_press_order.size(), 3u);
+    EXPECT_EQ(sink.key_press_order[0], "3");
+    EXPECT_EQ(sink.key_press_order[1], "R");
+    EXPECT_EQ(sink.key_press_order[2], "1");
+    EXPECT_TRUE(sink.held_keys.empty());
 }

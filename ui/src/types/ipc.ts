@@ -123,12 +123,21 @@ export type MouseButtonId = 'Left' | 'Right' | 'Middle' | 'X1' | 'X2';
 export type ResponseCurveType = 'Linear' | 'Aggressive' | 'Smooth' | 'CustomBezier';
 export type StickOutputMode = 'None' | 'VirtualStick' | 'Mouse' | 'Keyboard';
 
+export type MacroStepType = 'KeyDown' | 'KeyUp' | 'MouseDown' | 'MouseUp' | 'Delay';
+
+export interface MacroStep {
+  type: MacroStepType;
+  code: string;
+  delay_ms: number;
+}
+
 export type MappingAction =
   | { type: 'None' }
   | { type: 'Key'; code: string }
   | { type: 'MouseButton'; button: MouseButtonId }
   | { type: 'VirtualButton'; button: ButtonId }
-  | { type: 'LayerShift'; layer_id: string; mode: 'Hold' | 'Toggle' };
+  | { type: 'LayerShift'; layer_id: string; mode: 'Hold' | 'Toggle' }
+  | { type: 'Macro'; steps: MacroStep[] };
 
 export interface ActivatorConfig {
   trigger_type: ActivatorType;
