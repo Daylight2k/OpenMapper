@@ -3,7 +3,6 @@ import { Check, ChevronDown, ChevronUp, Gamepad2, Plus, Share2, SlidersHorizonta
 import { DualSenseControllerSvg } from '../../assets/controllers/DualSenseControllerSvg';
 import { XboxControllerSvg } from '../../assets/controllers/XboxControllerSvg';
 import { AiMappingModal } from '../../components/AiMappingModal';
-import { ComboKeyEditor, DEFAULT_COMBO_STEPS, formatMacroSummary } from '../../components/ComboKeyEditor';
 import { ShareProfileModal } from '../../components/ShareProfileModal';
 import { useI18n } from '../../services/i18n';
 import { useAppStore } from '../../store/useAppStore';
@@ -474,14 +473,12 @@ export const MappingStudioPage: React.FC = () => {
                       if (v === 'None') setBasicClickAction(null);
                       else if (v === 'Key') setBasicClickAction({ type: 'Key', code: 'Space' });
                       else if (v === 'MouseButton') setBasicClickAction({ type: 'MouseButton', button: 'Left' });
-                      else if (v === 'Macro') setBasicClickAction({ type: 'Macro', steps: DEFAULT_COMBO_STEPS });
                     }}
                     className="w-full rounded-lg border border-slate-700/80 bg-[#121824] px-3 py-2 text-xs font-medium text-slate-100 focus:border-cyan-500 focus:outline-none"
                   >
                     <option value="None">{t('mapping.unmapped')}</option>
                     <option value="Key">{t('mapping.keyAction')}</option>
                     <option value="MouseButton">{t('mapping.mouseAction')}</option>
-                    <option value="Macro">{t('mapping.macroAction')}</option>
                   </select>
 
                   {primaryClickAct?.action.type === 'Key' && (
@@ -536,13 +533,6 @@ export const MappingStudioPage: React.FC = () => {
                         </option>
                       ))}
                     </select>
-                  )}
-
-                  {primaryClickAct?.action.type === 'Macro' && (
-                    <ComboKeyEditor
-                      steps={primaryClickAct.action.steps}
-                      onChange={(steps) => setBasicClickAction({ type: 'Macro', steps })}
-                    />
                   )}
                 </div>
               ) : (
@@ -618,14 +608,11 @@ export const MappingStudioPage: React.FC = () => {
                               if (v === 'Key') patchActivatorAt(idx, { action: { type: 'Key', code: 'Space' } });
                               else if (v === 'MouseButton')
                                 patchActivatorAt(idx, { action: { type: 'MouseButton', button: 'Left' } });
-                              else if (v === 'Macro')
-                                patchActivatorAt(idx, { action: { type: 'Macro', steps: DEFAULT_COMBO_STEPS } });
                             }}
-                            className="w-32 rounded-md border border-slate-700/80 bg-[#121824] px-2 py-1.5 text-[11px] text-slate-200 focus:border-cyan-500 focus:outline-none"
+                            className="w-28 rounded-md border border-slate-700/80 bg-[#121824] px-2 py-1.5 text-[11px] text-slate-200 focus:border-cyan-500 focus:outline-none"
                           >
                             <option value="Key">{t('mapping.keyAction')}</option>
                             <option value="MouseButton">{t('mapping.mouseAction')}</option>
-                            <option value="Macro">{t('mapping.macroAction')}</option>
                           </select>
 
                           {act.action.type === 'Key' && (
@@ -678,13 +665,6 @@ export const MappingStudioPage: React.FC = () => {
                             </select>
                           )}
                         </div>
-
-                        {act.action.type === 'Macro' && (
-                          <ComboKeyEditor
-                            steps={act.action.steps}
-                            onChange={(steps) => patchActivatorAt(idx, { action: { type: 'Macro', steps } })}
-                          />
-                        )}
 
                         {/* Row 3: Expandable Advanced Timing (ms) */}
                         <div className="border-t border-slate-800/70 pt-2">
@@ -976,9 +956,7 @@ export const MappingStudioPage: React.FC = () => {
                             ? a.action.code
                             : a.action.type === 'MouseButton'
                               ? `M:${a.action.button}`
-                              : a.action.type === 'Macro'
-                                ? formatMacroSummary(a.action.steps)
-                                : a.action.type;
+                              : a.action.type;
                         if (a.trigger_type === 'SinglePress') return actName;
                         if (a.trigger_type === 'Hold') return `Hold:${actName}`;
                         if (a.trigger_type === 'DoublePress') return `2x:${actName}`;
